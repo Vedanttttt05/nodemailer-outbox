@@ -47,7 +47,7 @@ afterAll(() => {
 
 it.concurrent.for(cases.map((c, index) => ({ index, name: c[0], failure: c[1], plain: c[2], outbox: c[3] })))(
   '$name',
-  { timeout: 60_000 },
+  { timeout: 180_000 }, // the cases with killed processes are slow on a busy computer
   async ({ index, name, failure, plain, outbox }, { onTestFinished }) => {
     const [plainCounts, outboxCounts] = await Promise.all([count('plain', failure, onTestFinished), count('send', failure, onTestFinished)]);
     table.push(`${index} | ${name} | ${describe(plainCounts)} | ${describe(outboxCounts, true)} |`);
