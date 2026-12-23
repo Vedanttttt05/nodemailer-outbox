@@ -171,6 +171,12 @@ export interface OutboxOptions {
   sendTimeoutMs?: number;
   /** After this long without a result, an email being sent becomes `unknown`. Default 1.5 x sendTimeoutMs. */
   leaseMs?: number;
+  /**
+   * Asked before this process claims an email, also for retries and resends. Unless it returns true,
+   * nothing is claimed, and it is asked again later. If it throws, you also get an `error` event.
+   * It does not stop an email that is already being sent. Sent checks and events go on.
+   */
+  canSend?: () => boolean | Promise<boolean>;
   /** Emails sent at the same time by this process. Default 1. */
   concurrency?: number;
   /** How often to look for work. Default 1 second. */

@@ -18,7 +18,7 @@ import type { OutboxEmail, OutboxEvents, OutboxOptions, PauseInfo, Queryable, Se
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 const DEFAULT_SENT_CHECKS = [5 * SECOND, 15 * SECOND, 45 * SECOND, ...[2, 5, 10, 20, 40, 75].map((m) => m * MINUTE)];
-/** Shorter than the time after which an unhandled alert is given to another worker. */
+/** For your functions. Shorter than the time after which an unhandled alert is given to another worker. */
 const HANDLER_TIMEOUT_MS = MINUTE;
 const MAX_LOOP_PAUSE_MS = 30 * SECOND;
 /** Events that need a person. They have their own loop, so that many "sent" events or a slow handler can't delay them. */
@@ -52,6 +52,9 @@ export class Outbox {
       throw new OutboxError('INVALID_INPUT', 'sentChecks must be a list of growing times in milliseconds');
     }
     this.#smtpCredentials = options.transport.auth ? new Credentials(options.transport.auth) : null;
+    if (options.canSend !== undefined && typeof options.canSend !== 'function') {
+      throw new OutboxError('INVALID_INPUT', 'canSend must be a function');
+    }
     this.#imapCredentials = new Credentials(options.imap.auth);
     this.#store = new Store(options.db, {
       leaseMs: this.#leaseMs,
@@ -214,6 +217,7 @@ export class Outbox {
   }
 
   async #sendNext(): Promise<boolean> {
+    if (!(await this.#maySend())) return false;
     // Started before the claim, so it always ends before the lease the database hands out.
     const deadline = new Deadline(this.#sendTimeoutMs);
     const email = await this.#store.claim();
@@ -222,6 +226,14 @@ export class Outbox {
     const result = await this.#attempt(email, deadline);
     await this.#saveResult(email, result);
     return true;
+  }
+
+  /** Asks `canSend`, but only if an email is due. Anything but a clear `true` means no. */
+  async #maySend(): Promise<boolean> {
+    if (!this.#options.canSend) return true;
+    if (!(await this.#store.hasDueEmail())) return false;
+    const answer = await withTimeout(Promise.resolve(this.#options.canSend()), HANDLER_TIMEOUT_MS, 'canSend took too long');
+    return answer === true && this.#running; // stop() may have been called in the meantime
   }
 
   async #attempt(email: EmailRow, deadline: Deadline): Promise<DeliveryResult> {

@@ -85,6 +85,9 @@ const MAX_ERROR_PAUSE_MS = 600_000;
 const SENT_HANDLER_MEMORY = "interval '7 days'";
 
 const EMAIL = 'to_jsonb(emails) AS email';
+/** An email that a worker may claim right now. */
+const DUE = `state = 'queued' AND due_at <= now()
+             AND NOT EXISTS (SELECT 1 FROM nodemailer_outbox.control WHERE paused_at IS NOT NULL)`;
 /** Adds a number of milliseconds, given as a query parameter, to the database's clock. */
 const inMs = (param: string) => `now() + ${param}::float8 * interval '1 millisecond'`;
 
@@ -144,6 +147,11 @@ export class Store {
 
   // ---- Sending -----------------------------------------------------------------------------
 
+  async hasDueEmail(): Promise<boolean> {
+    const { rows } = await this.#db.query(`SELECT 1 FROM nodemailer_outbox.emails WHERE ${DUE} LIMIT 1`);
+    return rows.length > 0;
+  }
+
   /**
    * Takes the next due email and marks it `sending`. When this returns, that is committed, so a
    * crash at any later point can't make another worker think the email was never tried.
@@ -159,8 +167,7 @@ export class Store {
          SET state = 'sending', attempt = attempt + 1, lease_until = ${inMs('$1')}, due_at = NULL
          WHERE id = (
            SELECT id FROM nodemailer_outbox.emails
-           WHERE state = 'queued' AND due_at <= now()
-             AND NOT EXISTS (SELECT 1 FROM nodemailer_outbox.control WHERE paused_at IS NOT NULL)
+           WHERE ${DUE}
            ORDER BY due_at
            LIMIT 1
            FOR UPDATE SKIP LOCKED
