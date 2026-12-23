@@ -130,7 +130,7 @@ After a resend, the library keeps checking Sent on the same schedule. If more th
 
 ## Using it in a transaction
 
-`tx` is any object with `query(sql, params)` that returns `{ rows }`. A `pg` client already is one. Prisma gets small adapters, `fromPrisma7(tx)` and `fromPrisma8(tx, db)`. They need no dependency on Prisma.
+`tx` is any object with `query(sql, params)` that returns `{ rows }`. A `pg` client already is one. Prisma gets small adapters, `fromPrisma7(tx)` and `fromPrisma8(tx)`. They need no dependency on Prisma.
 
 ## What the experiment showed
 
