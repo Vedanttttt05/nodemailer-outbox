@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
 const script = resolve(import.meta.dirname, '../scripts/gmail-experiment.ts');
-// The script is a TypeScript file run directly by Node, which Node 20 cannot do.
+// The script is a TypeScript file run directly by Node, which needs 22.18+ or 24+.
 const runsTypeScript = Boolean((process.features as { typescript?: unknown }).typescript);
 
 function runCli(envFile?: string): Promise<{ code: number | null; output: string }> {
