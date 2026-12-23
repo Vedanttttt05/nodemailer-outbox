@@ -2,6 +2,7 @@
  * Checks the experiment script against a fake provider, so that a surprising Gmail result can be
  * trusted to come from Gmail and not from a bug in the script. No real email is sent.
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { formatReport, redact, runExperiment } from '../scripts/lib/experiment.ts';
 import type { ExperimentOptions } from '../scripts/lib/experiment.ts';
@@ -93,7 +94,9 @@ describe('gmail experiment', () => {
   });
 
   it('reports a broken IMAP connection and stops sending', async () => {
-    const { mailbox, options } = await setup({ dropImapAfter: 1, sentDelayMs: 60_000 }, { count: 20 });
+    // Each email takes longer than a look at Sent. A fast computer could send all 20 before the script notices.
+    const onSmtp = async (step: string) => (step === 'mail' ? sleep(50) : undefined);
+    const { mailbox, options } = await setup({ dropImapAfter: 1, sentDelayMs: 60_000, onSmtp }, { count: 20 });
     const result = await runExperiment(options);
 
     expect(result.imapError).not.toBeNull();
