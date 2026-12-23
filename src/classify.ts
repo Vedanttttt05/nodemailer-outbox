@@ -11,6 +11,14 @@ export type DeliveryResult =
   | { kind: 'account'; reason: PauseReason; detail: string }
   | { kind: 'unclear'; detail: string };
 
+/**
+ * How far an attempt got.
+ * connecting: up to the end of greeting, EHLO and STARTTLS. The server knows nothing about the email.
+ * connected:  login, sender, recipient.
+ * body:       the server may have the whole message.
+ */
+export type Progress = 'connecting' | 'connected' | 'body';
+
 /** The fields Nodemailer sets on its errors. */
 export interface SmtpError extends Error {
   code?: string;
@@ -22,15 +30,18 @@ export interface SmtpError extends Error {
 
 /**
  * Decides what a failed attempt means. Nodemailer reports a lost connection the same way at every
- * step, so the caller has to say whether the message body had started.
+ * step, so the caller has to say how far the attempt got.
  */
-export function classify(error: SmtpError, bodyStarted: boolean): DeliveryResult {
+export function classify(error: SmtpError, progress: Progress): DeliveryResult {
   const detail = describe(error);
   const reply = error.responseCode;
   const refused = reply !== undefined && reply >= 400 && reply < 600;
 
   // This line is what the library is for: no clear reply after the body started means unknown.
-  if (bodyStarted && !refused) return { kind: 'unclear', detail };
+  if (progress === 'body' && !refused) return { kind: 'unclear', detail };
+
+  // The server refuses this connection, not this email. Every other email would get the same answer.
+  if (progress === 'connecting' && refused && reply >= 500) return { kind: 'account', reason: 'blocked', detail };
 
   const reason = accountProblem(error);
   if (reason) return { kind: 'account', reason, detail };

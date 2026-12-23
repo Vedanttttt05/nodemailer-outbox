@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import SMTPConnection from 'nodemailer/lib/smtp-connection';
 import type { Credentials } from './auth.ts';
 import { classify } from './classify.ts';
-import type { DeliveryResult, SmtpError } from './classify.ts';
+import type { DeliveryResult, Progress, SmtpError } from './classify.ts';
 import type { Deadline } from './deadline.ts';
 import type { BuiltMessage } from './message.ts';
 import type { SmtpSettings } from './types.ts';
@@ -19,7 +19,7 @@ export function deliver(
 ): Promise<DeliveryResult> {
   return new Promise((resolve) => {
     let settled = false;
-    let bodyStarted = false;
+    let progress: Progress = 'connecting';
 
     const finish = (result: DeliveryResult) => {
       if (settled) return;
@@ -34,19 +34,27 @@ export function deliver(
       }
       resolve(result);
     };
-    const fail = (error: Error) => finish(classify(error as SmtpError, bodyStarted));
+    const fail = (problem: Error) => {
+      const error = problem as SmtpError;
+      const last = connection.lastServerResponse;
+      if (progress === 'connecting' && error.responseCode === undefined && last && /^5\d\d[ -]/.test(last)) {
+        // Nodemailer tries HELO after a refused EHLO. If the server hangs up then, the error lacks the reply.
+        Object.assign(error, { message: `${error.message}: ${last}`, response: last, responseCode: Number(last.slice(0, 3)) });
+      }
+      finish(classify(error, progress));
+    };
 
     // Nodemailer first reads from this stream after the server said "354 go ahead", right before it
     // writes the first byte. So until read() is called, the email definitely wasn't accepted.
     const body = new Readable({
       read() {
-        if (bodyStarted) return;
+        if (progress === 'body') return;
         if (deadline.expired) {
           // This process was frozen and its lease may be over. Someone else may decide about the email now.
           this.destroy(new Error('Too late to start sending, the attempt has timed out'));
           return;
         }
-        bodyStarted = true;
+        progress = 'body';
         this.push(message.raw);
         this.push(null);
       },
@@ -75,6 +83,7 @@ export function deliver(
     };
     connection.connect((error) => {
       if (error) return fail(error);
+      progress = 'connected';
       if (!credentials || !connection.allowsAuth) return send();
       connection.login(credentials.forSmtp(), (loginError) => (loginError ? fail(loginError) : send()));
     });

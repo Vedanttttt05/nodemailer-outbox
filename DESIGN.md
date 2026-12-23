@@ -58,7 +58,8 @@ Nodemailer reports the same error for a lost connection at every step (measured 
 | `250` after the body | yes | `sent` |
 | Connection lost or timed out before the body started | no | `failed`, retried |
 | `4xx` reply at any step | no | `failed`, retried |
-| `5xx` reply about this email, or an invalid address | no | `failed`, final |
+| `5xx` reply to the greeting, EHLO/HELO or STARTTLS | no | `queued`, and sending pauses |
+| `5xx` reply about this email, such as to MAIL FROM or RCPT TO, or an invalid address | no | `failed`, final |
 | Attachment missing or changed | no | `failed`, final |
 | Account problem: login refused, daily limit, account blocked | no | `queued`, and sending pauses |
 | Body started, then no clear `4xx` or `5xx` reply | **can't tell** | `unknown` |
@@ -67,6 +68,8 @@ Nodemailer reports the same error for a lost connection at every step (measured 
 Retries wait 30s, 1min, 2min and so on up to 4h, with some randomness, for at most 12 attempts (about 12 hours). All of it is configurable.
 
 An account problem would fail every email in the queue, so it pauses all workers until `outbox.resume()`. It is recognized by the login error, by reply codes that Google and Microsoft document (such as `5.4.5`, Gmail's daily limit), or by the words "daily ... limit". The pause is stored in the database and survives a restart. `454 Too many sign-in attempts` is temporary, so it is retried and does not pause.
+
+A `5xx` reply before the login, such as `554 5.7.1 Service unavailable; client host blocked`, is about the connection. The server doesn't know the email yet, so every other email would get the same reply. It pauses with the reason `blocked`. If the server refuses EHLO, Nodemailer tries HELO. If the server hangs up then, the reply to EHLO counts. A `5xx` reply to MAIL FROM or RCPT TO fails only that email, unless it names an account problem, because one bad address must not stop the queue.
 
 ## Crash table
 

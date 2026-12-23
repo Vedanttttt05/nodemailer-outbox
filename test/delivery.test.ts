@@ -7,6 +7,7 @@ import { anEmail, header, pause, setup, waitFor, waitForState } from './support/
 
 /** Does something at one step of the first connection only. */
 const once = (step: SmtpStep, action: string): SmtpHook => (name, session) => (session.connection === 1 && name === step ? action : undefined);
+const OFFER_STARTTLS = '250-fake.test\r\n250-STARTTLS\r\n250 AUTH PLAIN';
 
 describe('a dropped connection', () => {
   it.concurrent.for(['connect', 'ehlo', 'auth', 'mail', 'rcpt', 'data'] as const)('at "%s" is retried, and one email goes out', async (step, { onTestFinished }) => {
@@ -77,9 +78,19 @@ describe('an account problem', () => {
   it.concurrent.for([
     ['login', 'auth', '535 5.7.8 Username and Password not accepted'],
     ['limit', 'message', '550 5.4.5 Daily user sending limit exceeded'],
-  ] as const)('(%s) pauses all workers until resume()', async ([reason, step, reply], { onTestFinished }) => {
+    // Before the login, a refusal is about the connection and would hit every email.
+    ['blocked', 'connect', '554 5.7.1 Service unavailable; client host blocked'],
+    ['blocked', 'connect', '503 5.7.0 Not now, not ever'],
+    ['blocked', 'ehlo', '550 5.7.1 Access denied, bad host name'],
+    ['blocked', 'starttls', '554 5.7.3 Unable to initialize security subsystem'],
+  ] as const)('(%s, at "%s") pauses all workers until resume(): %s', async ([reason, step, reply], { onTestFinished }) => {
     let broken = true;
-    const { outbox, mailbox, events, createWorker } = await setup(onTestFinished, { onSmtp: (name) => (broken && name === step ? reply : undefined) });
+    const onSmtp: SmtpHook = (name) => {
+      if (!broken) return undefined;
+      if (name === 'ehlo' && step === 'starttls') return OFFER_STARTTLS;
+      return name === step ? reply : undefined;
+    };
+    const { outbox, mailbox, events, createWorker } = await setup(onTestFinished, { onSmtp });
     const ids = (await Promise.all([1, 2, 3].map(() => outbox.send(anEmail())))).map((e) => e.id);
     outbox.start();
     const event = await waitFor(() => events.find((e) => e.name === 'paused'));
@@ -100,6 +111,38 @@ describe('an account problem', () => {
     expect(mailbox.accepted).toHaveLength(3);
     expect(await restarted.paused()).toBeNull();
     expect(events.filter((e) => e.name === 'paused')).toHaveLength(1);
+    expect(events.filter((e) => e.name === 'failed')).toHaveLength(0);
+  });
+
+  it.concurrent('is also seen when the server refuses EHLO and hangs up', async ({ onTestFinished }) => {
+    // Nodemailer then tries HELO, so its error is only about the lost connection.
+    let greetings = 0;
+    const { outbox } = await setup(onTestFinished, {
+      onSmtp: (name) => (name !== 'ehlo' ? undefined : ++greetings === 1 ? '554 5.7.1 Client host blocked' : 'drop'),
+    });
+    const { id } = await outbox.send(anEmail());
+    outbox.start();
+    expect(await waitFor(() => outbox.paused())).toMatchObject({ reason: 'blocked', detail: expect.stringContaining('Client host blocked') });
+    expect(await outbox.get(id)).toMatchObject({ state: 'queued', attempt: 1 });
+  });
+
+  it.concurrent('is not a temporary refusal of the connection, which is retried', async ({ onTestFinished }) => {
+    const { outbox } = await setup(onTestFinished, { onSmtp: once('connect', '421 4.7.0 Too many connections') });
+    const { id } = await outbox.send(anEmail());
+    outbox.start();
+    expect(await waitForState(outbox, id, 'sent')).toMatchObject({ attempt: 2 });
+    expect(await outbox.paused()).toBeNull();
+  });
+
+  it.concurrent.for(['mail', 'rcpt'] as const)('is not a refused address, at "%s": the other emails still go out', async (step, { onTestFinished }) => {
+    const { outbox, mailbox, events } = await setup(onTestFinished, { onSmtp: once(step, '554 5.7.1 Address rejected') });
+    const bad = await outbox.send(anEmail());
+    const good = [await outbox.send(anEmail()), await outbox.send(anEmail())];
+    outbox.start();
+    for (const { id } of good) await waitForState(outbox, id, 'sent');
+    expect(await outbox.get(bad.id)).toMatchObject({ state: 'failed', attempt: 1, retryAt: null });
+    expect(mailbox.accepted).toHaveLength(2);
+    expect(events.filter((e) => e.name === 'paused')).toHaveLength(0);
   });
 });
 

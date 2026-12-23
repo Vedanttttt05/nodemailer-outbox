@@ -11,14 +11,14 @@ describe('no clear reply', () => {
   const lost = [smtpError('ECONNECTION'), smtpError('ETIMEDOUT'), smtpError('ESOCKET'), smtpError('EPROTOCOL', '299 what?'), smtpError('EMESSAGE', '354 again')];
 
   it.each(lost)('is unclear once the body has started: $code', (error) => {
-    expect(classify(error, true).kind).toBe('unclear');
+    expect(classify(error, 'body').kind).toBe('unclear');
   });
   it.each(lost)('is a temporary failure before the body, if nothing was sent: $code', (error) => {
-    expect(['temporary', 'permanent']).toContain(classify(error, false).kind);
+    expect(['temporary', 'permanent']).toContain(classify(error, 'connected').kind);
   });
   it('is temporary when the connection was lost before the body', () => {
-    expect(classify(smtpError('ECONNECTION'), false).kind).toBe('temporary');
-    expect(classify(smtpError('EDNS'), false).kind).toBe('temporary');
+    expect(classify(smtpError('ECONNECTION'), 'connected').kind).toBe('temporary');
+    expect(classify(smtpError('EDNS'), 'connected').kind).toBe('temporary');
   });
 });
 
@@ -33,7 +33,17 @@ describe('a clear reply counts, before and after the body', () => {
     ['permanent', "552 5.2.2 The recipient's inbox is out of storage space and inactive."],
     ['permanent', '550 5.7.1 Blocked, see http://192.0.2.1/?ip=5.4.5.22 and 5.1.8.22'],
   ])('%s: %s', (kind, response) => {
-    for (const bodyStarted of [false, true]) expect(classify(smtpError('EMESSAGE', response), bodyStarted).kind).toBe(kind);
+    for (const progress of ['connected', 'body'] as const) expect(classify(smtpError('EMESSAGE', response), progress).kind).toBe(kind);
+  });
+});
+
+describe('before the login', () => {
+  it.each(['554 5.7.1 Service unavailable; client host blocked', '503 5.5.1 Bad sequence of commands', '550 5.1.1 Not here'])('a 5xx reply is about the connection: %s', (response) => {
+    expect(classify(smtpError('EPROTOCOL', response), 'connecting')).toMatchObject({ kind: 'account', reason: 'blocked' });
+  });
+  it('a 4xx reply or a lost connection is temporary', () => {
+    expect(classify(smtpError('EPROTOCOL', '421 4.7.0 Too many connections'), 'connecting').kind).toBe('temporary');
+    expect(classify(smtpError('ECONNECTION'), 'connecting').kind).toBe('temporary');
   });
 });
 
@@ -48,17 +58,17 @@ describe('account problems pause', () => {
     ['login', 'EAUTH', '534 5.7.9 Application-specific password required'],
     ['login', 'EENVELOPE', '530 5.7.0 Authentication required'],
   ])('%s: %s %s', (reason, code, response) => {
-    expect(classify(smtpError(code, response), false)).toMatchObject({ kind: 'account', reason });
+    expect(classify(smtpError(code, response), 'connected')).toMatchObject({ kind: 'account', reason });
   });
 
   it('but not when too many logins only ask for patience', () => {
-    expect(classify(smtpError('EAUTH', '454 4.7.0 Too many sign-in attempts, try again later.'), false).kind).toBe('temporary');
+    expect(classify(smtpError('EAUTH', '454 4.7.0 Too many sign-in attempts, try again later.'), 'connected').kind).toBe('temporary');
   });
 
   it('tells a revoked OAuth2 token from a token server that is down', () => {
     const revoked = smtpError('EAUTH', undefined, { originalCode: 'EOAUTH2', message: 'invalid_grant: Token has been revoked' });
     const down = smtpError('EAUTH', undefined, { originalCode: 'ECONNREFUSED' });
-    expect(classify(revoked, false)).toMatchObject({ kind: 'account', reason: 'login' });
-    expect(classify(down, false).kind).toBe('temporary');
+    expect(classify(revoked, 'connected')).toMatchObject({ kind: 'account', reason: 'login' });
+    expect(classify(down, 'connected').kind).toBe('temporary');
   });
 });

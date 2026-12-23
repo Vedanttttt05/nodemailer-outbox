@@ -143,7 +143,17 @@ All except `error` are saved in the database and repeated until your handler fin
 
 ### When sending pauses
 
-If the login is refused, the daily sending limit is reached or the account is blocked, every email would fail. So all workers pause, the current email goes back into the queue, and you get a `paused` event with the reason. After you fix it:
+Some problems would make every email fail. Then all workers pause, the current email goes back into the queue, and you get a `paused` event with one of these reasons:
+
+| Reason | What happened |
+| --- | --- |
+| `login` | The login was refused |
+| `limit` | The daily sending limit is reached |
+| `blocked` | The account is blocked, or the server refuses your connection before the login (a `5xx` reply to the greeting, EHLO/HELO or STARTTLS), for example because your IP address is on a blocklist |
+
+One refused address doesn't pause anything. Only that email fails.
+
+After you fix the problem:
 
 ```js
 await outbox.resume();

@@ -11,6 +11,8 @@ import type { AddressInfo } from 'node:net';
  * message:  all of it arrived, not accepted yet.
  * accepted: the email counts as accepted, but the client has not been told.
  * replied:  the client has been told.
+ *
+ * "starttls" is not in the list, because the server doesn't offer STARTTLS unless a hook does.
  */
 export const SMTP_STEPS = [
   'connect',
@@ -24,7 +26,7 @@ export const SMTP_STEPS = [
   'accepted',
   'replied',
 ] as const;
-export type SmtpStep = (typeof SMTP_STEPS)[number];
+export type SmtpStep = (typeof SMTP_STEPS)[number] | 'starttls';
 
 /** "drop" cuts the connection. A string is sent as the reply instead of the normal one. */
 export type SmtpHook = (step: SmtpStep, session: SmtpSession) => string | void | Promise<string | void>;
@@ -68,7 +70,7 @@ export async function startFakeSmtp(options: FakeSmtpOptions) {
       return !instead;
     };
 
-    if (!(await step('connect'))) return void socket.destroy();
+    if (!(await step('connect'))) return void socket.end();
     reply('220 fake.test ESMTP');
     for (;;) {
       const line = await lines.next();
@@ -76,6 +78,11 @@ export async function startFakeSmtp(options: FakeSmtpOptions) {
       const command = line.split(' ')[0]!.toUpperCase();
       if (command === 'EHLO') {
         if (await step('ehlo')) reply('250-fake.test\r\n250-AUTH PLAIN XOAUTH2\r\n250 SIZE 26214400');
+      } else if (command === 'HELO') {
+        // What clients try after a refused EHLO. The same step, so a hook refuses both.
+        if (await step('ehlo')) reply('250 fake.test');
+      } else if (command === 'STARTTLS') {
+        if (await step('starttls')) reply('454 4.7.0 TLS not available');
       } else if (command === 'AUTH') {
         counts.logins++;
         if (await step('auth')) await authenticate(line, lines, reply);

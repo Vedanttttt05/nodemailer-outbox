@@ -67,7 +67,10 @@ export interface OutboxEmail {
 }
 
 export interface PauseInfo {
-  /** login: refused credentials. limit: sending limit reached. blocked: the provider blocked the account. */
+  /**
+   * login: refused credentials. limit: sending limit reached. blocked: the provider blocked the
+   * account, or the server refuses the connection before the login.
+   */
   reason: PauseReason;
   /** What the server said. */
   detail: string;
