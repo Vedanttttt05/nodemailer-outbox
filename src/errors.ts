@@ -9,6 +9,8 @@ export type OutboxErrorCode =
   | 'NOT_FOUND'
   /** The email is not in a state that allows this, for example resending an email that was sent. */
   | 'WRONG_STATE'
+  /** The email can't be cancelled, because an earlier attempt of it had an unclear result. */
+  | 'MAY_HAVE_BEEN_SENT'
   /** The old attempt could still be running, so a resend might cross with it. Try again later. */
   | 'ATTEMPT_MAY_BE_RUNNING'
   /** The Sent folder could not be checked before a resend. */

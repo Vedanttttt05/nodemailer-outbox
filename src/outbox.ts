@@ -106,6 +106,20 @@ export class Outbox {
     return email && toEmail(email);
   }
 
+  /** Finds an email by the key it was sent with. */
+  async getByKey(key: string): Promise<OutboxEmail | null> {
+    const email = await this.#store.findByKey(key);
+    return email && toEmail(email);
+  }
+
+  /**
+   * Stops a `queued` or `failed` email for good. Its key stays taken. Throws `WRONG_STATE` in any
+   * other state, and `MAY_HAVE_BEEN_SENT` for a resend, because the first attempt may have gone out.
+   */
+  async cancel(id: string): Promise<OutboxEmail> {
+    return toEmail(await this.#store.cancel(id));
+  }
+
   /** Puts a `failed` email back into the queue. Safe, because no attempt of a failed email was accepted. */
   async retry(id: string): Promise<OutboxEmail> {
     const email = await this.#store.retry(id);

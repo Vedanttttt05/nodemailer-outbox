@@ -14,7 +14,7 @@ export interface DatabaseClient extends Queryable {
   removeListener(event: 'error', listener: (error: Error) => void): unknown;
 }
 
-export type EmailState = 'queued' | 'sending' | 'sent' | 'failed' | 'unknown';
+export type EmailState = 'queued' | 'sending' | 'sent' | 'failed' | 'unknown' | 'cancelled';
 
 export interface AttachmentInput {
   /** Path of a file. It must still be there, unchanged, when the email is sent. */

@@ -192,7 +192,8 @@ A pause survives restarts. `await outbox.paused()` tells you the reason, or `nul
 
 ```sql
 DELETE FROM nodemailer_outbox.emails
-WHERE state = 'sent' AND next_check_at IS NULL AND sent_at < now() - interval '90 days';
+WHERE (state = 'sent' AND next_check_at IS NULL AND sent_at < now() - interval '90 days')
+   OR (state = 'cancelled' AND created_at < now() - interval '90 days');
 ```
 
 After that, their keys are free again: a `send()` with an old key sends a new email.

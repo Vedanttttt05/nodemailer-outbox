@@ -104,6 +104,16 @@ describe('a repeated key', () => {
   });
 });
 
+it('getByKey() finds an email by your own name for it', async () => {
+  const { outbox } = await setup(onTestFinished);
+  const input = anEmail();
+  expect(await outbox.getByKey(input.key)).toBeNull();
+  const { id } = await outbox.send(input);
+  await outbox.send(anEmail());
+  expect(await outbox.getByKey(input.key)).toEqual(await outbox.get(id));
+  expect(await outbox.getByKey(input.key.toUpperCase())).toBeNull(); // keys are compared exactly
+});
+
 describe('attachments', () => {
   it('stores the path and a fingerprint, and sends the file', async () => {
     const { outbox, mailbox, pool } = await setup(onTestFinished);
@@ -157,10 +167,20 @@ it('creates its tables from several processes at once', async () => {
 it.concurrent('old emails can be deleted with the SQL from the README', async ({ onTestFinished }) => {
   const sql = /```sql\n(DELETE [^;]+;)/.exec(await readFile('README.md', 'utf8'))![1]!;
   const { outbox, pool } = await setup(onTestFinished);
-  const [old, recent] = [await outbox.send(anEmail()), await outbox.send(anEmail())];
-  await pool.query(`UPDATE nodemailer_outbox.emails SET state = 'sent', sent_at = now() - CASE WHEN id = $1 THEN interval '91 days' ELSE interval '1 day' END`, [old.id]);
-  await pool.query(`INSERT INTO nodemailer_outbox.attempts (email_id, attempt) VALUES ($1, 1)`, [old.id]);
+  /** Makes an email that was queued so many days ago. */
+  const anOldEmail = async (state: string, days: number) => {
+    const { id } = await outbox.send(anEmail());
+    await pool.query(
+      `UPDATE nodemailer_outbox.emails SET state = $2, created_at = now() - $3::int * interval '1 day',
+         sent_at = CASE WHEN $2 = 'sent' THEN now() - $3::int * interval '1 day' END WHERE id = $1`,
+      [id, state, days],
+    );
+    await pool.query(`INSERT INTO nodemailer_outbox.attempts (email_id, attempt) VALUES ($1, 1)`, [id]);
+    return id;
+  };
+  const deleted = [await anOldEmail('sent', 91), await anOldEmail('cancelled', 91)];
+  const kept = [await anOldEmail('sent', 1), await anOldEmail('cancelled', 1), await anOldEmail('unknown', 91), await anOldEmail('queued', 91)];
   await pool.query(sql);
-  expect(await outbox.get(old.id)).toBeNull();
-  expect(await outbox.get(recent.id)).not.toBeNull();
+  for (const id of deleted) expect(await outbox.get(id)).toBeNull();
+  for (const id of kept) expect(await outbox.get(id)).not.toBeNull();
 });

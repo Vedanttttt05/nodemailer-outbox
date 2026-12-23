@@ -361,7 +361,7 @@ export class Store {
 
   async resolveSent(id: string): Promise<EmailRow> {
     return this.#transaction(async (client) => {
-      requireState(await lock(client, id), id, 'unknown', 'resolve');
+      requireState(await lock(client, id), id, ['unknown'], 'resolve');
       await this.#markSent(client, id, 'owner');
       return (await lock(client, id))!;
     });
@@ -377,7 +377,7 @@ export class Store {
        WHERE emails.id = $1::uuid`,
       [id, this.#settings.sendTimeoutMs],
     );
-    const email = requireState(firstEmail(rows), id, 'unknown', 'resend');
+    const email = requireState(firstEmail(rows), id, ['unknown'], 'resend');
     if (rows[0].may_be_running) {
       const until = new Date(new Date(email.lease_until!).getTime() + this.#settings.sendTimeoutMs);
       throw new OutboxError(
@@ -401,8 +401,27 @@ export class Store {
 
   async retry(id: string): Promise<EmailRow> {
     return this.#transaction(async (client) => {
-      requireState(await lock(client, id), id, 'failed', 'retry');
+      requireState(await lock(client, id), id, ['failed'], 'retry');
       return requeue(client, id);
+    });
+  }
+
+  /**
+   * Only for an email that certainly did not go out. A worker that claims it at the same moment has
+   * either committed first, and then it is `sending` here, or skips the locked row.
+   */
+  async cancel(id: string): Promise<EmailRow> {
+    return this.#transaction(async (client) => {
+      const email = requireState(await lock(client, id), id, ['queued', 'failed'], 'cancel');
+      if (await mayHaveGoneOutBefore(client, id, email.attempt + 1)) {
+        throw new OutboxError('MAY_HAVE_BEEN_SENT', `Can't cancel email ${id}: it is a resend, and an earlier attempt may have been accepted`);
+      }
+      const { rows } = await client.query(
+        `UPDATE nodemailer_outbox.emails SET state = 'cancelled', due_at = NULL WHERE id = $1 RETURNING ${EMAIL}`,
+        [id],
+      );
+      await closeAlerts(client, id);
+      return firstEmail(rows)!;
     });
   }
 
@@ -634,10 +653,11 @@ function firstEmail(rows: any[]): EmailRow | null {
   return rows[0]?.email ?? null;
 }
 
-function requireState(email: EmailRow | null, id: string, state: EmailState, action: string): EmailRow {
+function requireState(email: EmailRow | null, id: string, allowed: EmailState[], action: string): EmailRow {
   if (!email) throw new OutboxError('NOT_FOUND', `There is no email with id ${id}`);
-  if (email.state !== state) {
-    throw new OutboxError('WRONG_STATE', `Can't ${action} email ${id}: it is "${email.state}", not "${state}"`);
+  if (!allowed.includes(email.state)) {
+    const states = allowed.map((state) => `"${state}"`).join(' or ');
+    throw new OutboxError('WRONG_STATE', `Can't ${action} email ${id}: it is "${email.state}", not ${states}`);
   }
   return email;
 }
