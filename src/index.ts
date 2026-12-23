@@ -8,6 +8,8 @@ export function createOutbox(options: OutboxOptions): Outbox {
 export type { Outbox };
 export { OutboxError } from './errors.ts';
 export type { OutboxErrorCode } from './errors.ts';
+export { fromPrisma7, fromPrisma8 } from './prisma.ts';
+export type { Prisma7Transaction, Prisma8Transaction } from './prisma.ts';
 export { migrate, schemaSql } from './schema.ts';
 export type {
   AttachmentInput,

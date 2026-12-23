@@ -1,0 +1,15 @@
+{
+  "name": "nodemailer-outbox-prisma7-test",
+  "private": true,
+  "type": "module",
+  "description": "Checks fromPrisma7() against the real Prisma 7. Separate, so the library itself doesn't depend on Prisma.",
+  "scripts": {
+    "test": "prisma generate && tsc -p . && node --test prisma7.test.ts"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "pg": "^8.23.1",
+    "prisma": "^7.10.1"
+  }
+}

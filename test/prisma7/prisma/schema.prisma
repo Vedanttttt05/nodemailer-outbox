@@ -1,0 +1,14 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../generated"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Order {
+  id    Int    @id @default(autoincrement())
+  total Int
+}
