@@ -86,6 +86,19 @@ INSERT INTO nodemailer_outbox.control DEFAULT VALUES ON CONFLICT DO NOTHING;
 
 /** 0.2.0: cancelled emails, a structured failure, and the "sent" event. */
 const version2 = `
+-- Workers of 0.1.0 may be running. They lock emails and alerts in both orders, so waiting for one
+-- table while holding another could end in a deadlock. Take all of them quickly, or let go and try again.
+LOOP
+  BEGIN
+    SET LOCAL lock_timeout = '200ms';
+    LOCK TABLE nodemailer_outbox.emails, nodemailer_outbox.alerts, nodemailer_outbox.control IN ACCESS EXCLUSIVE MODE;
+    EXIT;
+  EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+    PERFORM pg_sleep(0.2);
+  END;
+END LOOP;
+PERFORM set_config('lock_timeout', previous_lock_timeout, true);
+
 ALTER TABLE nodemailer_outbox.emails
   DROP CONSTRAINT emails_state_check,
   ADD CONSTRAINT emails_state_check
@@ -119,6 +132,7 @@ SELECT pg_advisory_xact_lock(7263548190);
 DO $outbox$
 DECLARE
   version integer := 0;
+  previous_lock_timeout text := current_setting('lock_timeout');
 BEGIN
   IF to_regclass('nodemailer_outbox.control') IS NOT NULL THEN
     version := (SELECT max(schema_version) FROM nodemailer_outbox.control);

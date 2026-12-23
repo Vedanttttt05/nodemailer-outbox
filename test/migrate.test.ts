@@ -99,36 +99,54 @@ it.concurrent('waits for nothing once the database is up to date', async ({ onTe
   client.release();
 });
 
-/** The tables in the order in which it changes them. Holding one makes it stop there. */
-it.concurrent.for([
-  ['emails', []],
-  ['alerts', ['emails']],
-  ['control', ['alerts', 'emails']],
-] as const)('changes nothing when it is killed at the table "%s", and works the next time', async ([table, changed], { onTestFinished }) => {
+it.concurrent.for(['emails', 'alerts', 'control'])('changes nothing when it is killed after changing "%s", and works the next time', async (table, { onTestFinished }) => {
   const t = await setupWith010(onTestFinished);
   const [before, tables] = [await allRows(t), await structure(t)];
+  // Makes the upgrade stop right after it has changed this table.
   const client = await t.pool.connect();
-  await client.query('BEGIN');
-  await client.query(`LOCK TABLE nodemailer_outbox.${table} IN ACCESS SHARE MODE`);
+  await client.query('SELECT pg_advisory_lock(1)');
+  await client.query(`
+    CREATE FUNCTION stop_here() RETURNS event_trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands() WHERE object_identity = 'nodemailer_outbox.${table}') THEN
+        PERFORM pg_advisory_lock(1);
+      END IF;
+    END $$;
+    CREATE EVENT TRIGGER stop_here ON ddl_command_end WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION stop_here();`);
   const killed = t.outbox.migrate().then(() => 'done', () => 'killed');
-  const waiting = `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-  const pid = await waitFor(async () => (await t.pool.query(waiting)).rows[0]?.pid, 'the upgrade to wait for the lock');
-  const { rows } = await t.pool.query(
-    `SELECT relname FROM pg_locks JOIN pg_class ON pg_class.oid = relation
-     WHERE pid = $1 AND granted AND mode = 'AccessExclusiveLock' AND relkind = 'r' AND relnamespace = 'nodemailer_outbox'::regnamespace
-     ORDER BY 1`,
-    [pid],
-  );
-  expect(rows.map((r) => r.relname)).toEqual(changed); // it is where the test wants it
+  const stopped = `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`;
+  const pid = await waitFor(async () => (await t.pool.query(stopped)).rows[0]?.pid, 'the upgrade to get there');
   await t.pool.query('SELECT pg_terminate_backend($1)', [pid]);
   expect(await killed).toBe('killed');
-  await client.query('ROLLBACK');
+  await client.query('DROP EVENT TRIGGER stop_here');
+  await client.query('SELECT pg_advisory_unlock(1)');
   client.release();
 
   expect(await allRows(t)).toEqual(before);
   expect(await structure(t)).toEqual(tables);
   await t.outbox.migrate();
   expect(await states(t)).toEqual(BEFORE);
+});
+
+it.concurrent('does not deadlock with workers that are running', async ({ onTestFinished }) => {
+  // Workers lock emails before alerts when they save a result, and the other way round when they take an alert.
+  const t = await setupWith010(onTestFinished);
+  const [saving, alerting] = [await t.pool.connect(), await t.pool.connect()];
+  const lock = (table: string) => `LOCK TABLE nodemailer_outbox.${table} IN ROW EXCLUSIVE MODE`;
+  await saving.query('BEGIN');
+  await saving.query(lock('emails'));
+  await alerting.query('BEGIN');
+  await alerting.query(lock('alerts'));
+  const upgraded = t.outbox.migrate().then(() => 'done', (error) => error.message);
+  await waitFor(async () => (await t.pool.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND mode = 'AccessExclusiveLock'`)).rows[0], 'the upgrade to wait');
+  const alert = alerting.query(lock('emails')).then(() => 'done', (error) => error.message);
+  await pause(50);
+  await saving.query('COMMIT');
+  expect(await alert).toBe('done');
+  await alerting.query('COMMIT');
+  expect(await upgraded).toBe('done');
+  saving.release();
+  alerting.release();
 });
 
 it.concurrent('a worker does nothing until it has run', async ({ onTestFinished }) => {
