@@ -201,3 +201,18 @@ describe('OAuth2', () => {
     expect(await later.get(second.id)).toMatchObject({ state: 'queued' });
   });
 });
+
+it.concurrent('"sending" is committed before the SMTP connection opens', async ({ onTestFinished }) => {
+  const seen: unknown[] = [];
+  const t = await setup(onTestFinished, {
+    onSmtp: async (step) => {
+      // Another database connection sees only what is committed.
+      if (step === 'connect') seen.push((await t.pool.query('SELECT state, attempt, lease_until > now() AS leased FROM nodemailer_outbox.emails')).rows[0]);
+      return undefined;
+    },
+  });
+  const { id } = await t.outbox.send(anEmail());
+  t.outbox.start();
+  await waitForState(t.outbox, id, 'sent');
+  expect(seen).toEqual([{ state: 'sending', attempt: 1, leased: true }]);
+});
