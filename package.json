@@ -18,6 +18,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
     "smtp-server": "^3.23.1",
     "typescript": "^7.1.2",
     "vitest": "^4.1.12"
