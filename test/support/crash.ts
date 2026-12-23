@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import type { FakeMailbox } from './fake-mailbox.ts';
 import { FAKE_AUTH } from './fake-mailbox.ts';
 
-export type Task = 'send' | 'resend' | 'plain';
+export type Task = 'send' | 'resend' | 'close' | 'cancel' | 'plain';
 
 export interface CrashSettings {
   url: string;

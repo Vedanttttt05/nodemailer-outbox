@@ -30,6 +30,9 @@ const KINDS = [
   ['save Sent check', 'last_check_result = $2'],
   ['resend', "SET state = 'queued', due_at = now(), failures = 0"],
   ['alert handled', 'SET handled_at = now() WHERE id'],
+  ['cancel', "SET state = 'cancelled'"],
+  ['answer "sent"', "SET state = 'sent'"], // elsewhere it follows one of the statements above
+  ['note the "sent" handler', 'SET sent_handler_seen_at = now()'],
 ];
 const kindOf = (sql, rows) => KINDS.find(([kind, text]) => sql.includes(text) && (kind !== 'claim' || rows.length > 0))?.[0];
 
@@ -62,10 +65,17 @@ const db = {
 
 if (task === 'plain') await plainWorker();
 else {
-  const outbox = createOutbox({ ...settings, db });
+  const canSend = async () => {
+    await step('canSend');
+    return true;
+  };
+  const outbox = createOutbox({ ...settings, db, canSend });
   outbox.on('unknown', () => step('unknown handler'));
+  outbox.on('sent', () => step('sent handler'));
   outbox.on('error', () => {});
   if (task === 'resend') await outbox.resolve(emailId, 'resend');
+  if (task === 'close') await outbox.resolve(emailId, 'sent');
+  if (task === 'cancel') await outbox.cancel(emailId);
   outbox.start();
 }
 

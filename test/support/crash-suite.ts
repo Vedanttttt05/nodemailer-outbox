@@ -14,6 +14,8 @@ type Cleanup = Parameters<typeof setup>[0];
 
 interface Scenario {
   task: Task;
+  /** A clean run must go through at least these steps. Otherwise the test has lost its aim. */
+  covers: string[];
   /** Brings the database and the mailbox to the point where the worker starts. */
   prepare(t: TestSetup): Promise<string>;
   /** True once the worker has nothing left to do. */
@@ -23,31 +25,57 @@ interface Scenario {
 const scenarios = {
   'sending an email': {
     task: 'send',
+    covers: ['note the "sent" handler: before', 'canSend', 'claim: before commit', 'smtp accepted', 'save result: after commit', 'sent handler', 'alert handled: after'],
     prepare: async (t) => (await t.outbox.send(anEmail())).id,
-    done: async (t, id) => (await t.outbox.get(id))!.state === 'sent',
+    done: (t) => eventHandled(t, 'sent'),
   },
   'finding an unclear email in Sent': {
     task: 'send',
+    covers: ['lease expired: before commit', 'imap UID SEARCH', 'save Sent check: before commit', 'sent handler', 'alert handled: after'],
     prepare: (t) => crashedAttempt(t, 'accepted'),
-    done: async (t, id) => (await t.outbox.get(id))!.state === 'sent',
+    done: (t) => eventHandled(t, 'sent'),
   },
   'telling the owner about an email that is not in Sent': {
     task: 'send',
+    covers: ['lease expired: before commit', 'imap UID SEARCH', 'save Sent check: before commit', 'unknown handler', 'alert handled: after'],
     prepare: (t) => crashedAttempt(t, 'message'),
-    done: async (t) => (await t.pool.query('SELECT 1 FROM nodemailer_outbox.alerts WHERE handled_at IS NOT NULL')).rows.length > 0,
+    done: (t) => eventHandled(t, 'unknown'),
   },
   'resending because the owner said so': {
     task: 'resend',
-    async prepare(t) {
-      const id = await crashedAttempt(t, 'message');
-      // The first attempt is over for certain.
-      await t.pool.query(`UPDATE nodemailer_outbox.emails SET state = 'unknown', unknown_since = now(), checks_started_at = now(),
-         next_check_at = now() + interval '1 hour', lease_until = now() - interval '1 minute'`);
-      return id;
-    },
-    done: async (t, id) => (await t.outbox.get(id))!.state === 'sent',
+    covers: ['imap UID SEARCH', 'resend: before commit', 'canSend', 'claim: before commit', 'smtp accepted', 'sent handler', 'alert handled: after'],
+    prepare: (t) => unknownEmail(t, 'message'),
+    done: (t) => eventHandled(t, 'sent'),
+  },
+  'closing an email because the owner said that it arrived': {
+    task: 'close',
+    covers: ['answer "sent": before commit', 'answer "sent": after commit', 'sent handler', 'alert handled: after'],
+    prepare: (t) => unknownEmail(t, 'accepted'),
+    done: (t) => eventHandled(t, 'sent'),
+  },
+  'cancelling an email': {
+    task: 'cancel',
+    covers: ['cancel: after statement 1', 'cancel: before commit', 'cancel: after commit'],
+    prepare: async (t) => (await t.outbox.send(anEmail())).id,
+    // Until the worker has started after it, and left the email alone.
+    done: async (t, id) => (await t.outbox.get(id))!.state === 'cancelled' && (await workerWasSeen(t)),
   },
 } satisfies Record<string, Scenario>;
+
+async function eventHandled(t: TestSetup, kind: string): Promise<boolean> {
+  return (await t.pool.query('SELECT 1 FROM nodemailer_outbox.alerts WHERE kind = $1 AND handled_at IS NOT NULL', [kind])).rows.length > 0;
+}
+async function workerWasSeen(t: TestSetup): Promise<boolean> {
+  return (await t.pool.query('SELECT 1 FROM nodemailer_outbox.control WHERE sent_handler_seen_at IS NOT NULL')).rows.length > 0;
+}
+
+/** An email whose unclear first attempt is over for certain, and that is not checked for a while. */
+async function unknownEmail(t: TestSetup, step: string): Promise<string> {
+  const id = await crashedAttempt(t, step);
+  await t.pool.query(`UPDATE nodemailer_outbox.emails SET state = 'unknown', unknown_since = now(), checks_started_at = now(),
+     next_check_at = now() + interval '1 hour', lease_until = now() - interval '1 minute'`);
+  return id;
+}
 
 /** Leaves the email as a worker does that died in the middle of its first attempt. */
 async function crashedAttempt(t: TestSetup, step: string): Promise<string> {
@@ -65,7 +93,12 @@ async function run(scenario: Scenario, cleanup: Cleanup, killAt?: string) {
   const worker = startWorker({ url: t.url, mailbox: t.mailbox, task: scenario.task, emailId: id, options: OPTIONS, killAt });
   cleanup(() => worker.kill());
   if (killAt) await worker.killed;
-  else await waitFor(() => scenario.done(t, id), 'a clean run');
+  else {
+    const missing = () => scenario.covers.filter((step) => !worker.steps.includes(step));
+    await waitFor(async () => (await scenario.done(t, id)) && missing().length === 0, 'a clean run', 20_000).catch((error: Error) => {
+      throw new Error(`${error.message}. Missing steps: ${missing().join(', ') || 'none'}`);
+    });
+  }
   return { t, id, before, worker };
 }
 
@@ -79,11 +112,6 @@ export async function killAtEveryStep(name: keyof typeof scenarios): Promise<voi
   for (const cleanup of cleanups.reverse()) await cleanup();
 
   describe(`killed while ${name}`, () => {
-    it('covers the whole path', () => {
-      expect(steps.length).toBeGreaterThan(scenario.task === 'resend' ? 20 : 8);
-      expect(steps.some((s) => s.endsWith('after commit') || s.endsWith(': after'))).toBe(true);
-    });
-
     it.concurrent.for(steps)('at "%s"', async (killAt, { onTestFinished }) => {
       const { t, id, before } = await run(scenario, onTestFinished, killAt);
       releaseMailbox(t.mailbox);
@@ -96,7 +124,9 @@ export async function killAtEveryStep(name: keyof typeof scenarios): Promise<voi
 
       const email = await waitFor(async () => {
         const current = (await t.outbox.get(id))!;
-        if (current.state === 'sent') return current;
+        if (current.state === 'cancelled') return current;
+        // "sent" is final too, once the app has heard about it, from either worker.
+        if (current.state === 'sent') return (await eventHandled(t, 'sent')) ? current : null;
         // Unknown is final once all checks are done and the owner has heard about it, from either worker.
         const { rows } = await t.pool.query(
           `SELECT 1 FROM nodemailer_outbox.emails JOIN nodemailer_outbox.alerts ON email_id = emails.id
@@ -109,7 +139,14 @@ export async function killAtEveryStep(name: keyof typeof scenarios): Promise<voi
       const accepted = t.mailbox.accepted.length;
       expect(accepted).toBeLessThanOrEqual(1);
       expect(accepted).toBeGreaterThanOrEqual(before);
-      expect(email.state).toBe(accepted === 1 ? 'sent' : 'unknown');
+      if (scenario.task === 'cancel') {
+        // Whoever called cancel() may never have heard the answer. The database has one, and it is the truth.
+        expect(email.state).toBe(killAt.startsWith('cancel') && killAt !== 'cancel: after commit' ? 'sent' : 'cancelled');
+        expect(accepted).toBe(email.state === 'sent' ? 1 : 0);
+      } else expect(email.state).toBe(accepted === 1 ? 'sent' : 'unknown');
+      // Exactly one "sent" event for an email that was sent, and none for others.
+      const { rows } = await t.pool.query(`SELECT 1 FROM nodemailer_outbox.alerts WHERE kind = 'sent'`);
+      expect(rows).toHaveLength(email.state === 'sent' ? 1 : 0);
     });
   });
 }

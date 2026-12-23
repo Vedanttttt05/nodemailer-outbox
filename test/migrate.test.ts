@@ -99,21 +99,27 @@ it.concurrent('waits for nothing once the database is up to date', async ({ onTe
   client.release();
 });
 
-it.concurrent('changes nothing when it is killed in the middle, and works the next time', async ({ onTestFinished }) => {
+/** The tables in the order in which it changes them. Holding one makes it stop there. */
+it.concurrent.for([
+  ['emails', []],
+  ['alerts', ['emails']],
+  ['control', ['alerts', 'emails']],
+] as const)('changes nothing when it is killed at the table "%s", and works the next time', async ([table, changed], { onTestFinished }) => {
   const t = await setupWith010(onTestFinished);
   const [before, tables] = [await allRows(t), await structure(t)];
-  // Holding the last table it changes makes it stop after it has changed the others.
   const client = await t.pool.connect();
   await client.query('BEGIN');
-  await client.query('LOCK TABLE nodemailer_outbox.control IN ACCESS SHARE MODE');
+  await client.query(`LOCK TABLE nodemailer_outbox.${table} IN ACCESS SHARE MODE`);
   const killed = t.outbox.migrate().then(() => 'done', () => 'killed');
   const waiting = `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
   const pid = await waitFor(async () => (await t.pool.query(waiting)).rows[0]?.pid, 'the upgrade to wait for the lock');
   const { rows } = await t.pool.query(
-    `SELECT 1 FROM pg_locks WHERE pid = $1 AND granted AND mode = 'AccessExclusiveLock' AND relation = 'nodemailer_outbox.emails'::regclass`,
+    `SELECT relname FROM pg_locks JOIN pg_class ON pg_class.oid = relation
+     WHERE pid = $1 AND granted AND mode = 'AccessExclusiveLock' AND relkind = 'r' AND relnamespace = 'nodemailer_outbox'::regnamespace
+     ORDER BY 1`,
     [pid],
   );
-  expect(rows).toHaveLength(1); // it is in the middle
+  expect(rows.map((r) => r.relname)).toEqual(changed); // it is where the test wants it
   await t.pool.query('SELECT pg_terminate_backend($1)', [pid]);
   expect(await killed).toBe('killed');
   await client.query('ROLLBACK');
