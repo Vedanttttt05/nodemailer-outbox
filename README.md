@@ -6,6 +6,8 @@ Your app sends an invoice. The mail server accepts it, and then your app crashes
 
 This library saves each email in Postgres first and sends it from a worker. When a result is unclear, it looks for the email in your mailbox's Sent folder. If it still can't tell, it asks you.
 
+**This is an early release.** The API may change before 1.0. [CHANGELOG.md](CHANGELOG.md) lists what changed.
+
 Not affiliated with the Nodemailer project.
 
 ## Read this first

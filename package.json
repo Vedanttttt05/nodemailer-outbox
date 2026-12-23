@@ -1,7 +1,6 @@
 {
   "name": "nodemailer-outbox",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "If your app crashes mid-send, this checks whether the email went out, and never blindly resends.",
   "keywords": [
     "email",
