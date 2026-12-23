@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.log
+
+# Secrets. Only .env.example is ever committed.
+.env
+.env.*
+!.env.example
+
+# Output of scripts/gmail-experiment.ts
+experiment-results/

@@ -1,0 +1,25 @@
+{
+  "name": "nodemailer-outbox",
+  "version": "0.0.0",
+  "private": true,
+  "description": "If your app crashes mid-send, this checks whether the email went out, and never blindly resends.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "experiment:gmail": "node --env-file=.env scripts/gmail-experiment.ts"
+  },
+  "dependencies": {
+    "imapflow": "^2.15.1",
+    "nodemailer": "^11.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "smtp-server": "^3.23.1",
+    "typescript": "^7.1.2",
+    "vitest": "^4.1.12"
+  }
+}
