@@ -21,6 +21,8 @@ const DEFAULT_SENT_CHECKS = [5 * SECOND, 15 * SECOND, 45 * SECOND, ...[2, 5, 10,
 /** Shorter than the time after which an unhandled alert is given to another worker. */
 const HANDLER_TIMEOUT_MS = MINUTE;
 const MAX_LOOP_PAUSE_MS = 30 * SECOND;
+/** Events that need a person. They have their own loop, so that many "sent" events or a slow handler can't delay them. */
+const PROBLEMS: AlertKind[] = ['unknown', 'failed', 'duplicate', 'paused'];
 
 export class Outbox {
   readonly #options: OutboxOptions;
@@ -55,6 +57,7 @@ export class Outbox {
       leaseMs: this.#leaseMs,
       sendTimeoutMs: this.#sendTimeoutMs,
       sentChecks,
+      handlesSent: () => this.#handlers.has('sent'),
       maxAttempts,
       // Doubles each time, plus or minus 20% so that emails which failed together don't all return together.
       retryDelayMs: (failures) => Math.min(baseDelayMs * 2 ** (failures - 1), maxDelayMs) * (0.8 + Math.random() * 0.4),
@@ -163,7 +166,8 @@ export class Outbox {
       ...Array.from({ length: this.#options.concurrency ?? 1 }, () => this.#loop(() => this.#sendNext())),
       this.#loop(() => this.#tidyUp()),
       this.#loop(() => this.#checkUnknown()),
-      this.#loop(() => this.#deliverAlert()),
+      this.#loop(() => this.#deliverAlert(PROBLEMS)),
+      this.#loop(() => this.#deliverAlert(['sent'])),
     ];
   }
 
@@ -245,6 +249,7 @@ export class Outbox {
   }
 
   async #tidyUp(): Promise<boolean> {
+    if (this.#handlers.has('sent')) await this.#store.noteSentHandler();
     const expired = await this.#store.expireLeases();
     const requeued = await this.#store.requeueFailed();
     if (requeued > 0) this.#wake();
@@ -268,10 +273,10 @@ export class Outbox {
 
   // ---- Events --------------------------------------------------------------------------------
 
-  async #deliverAlert(): Promise<boolean> {
-    const kinds = [...this.#handlers.keys()].filter((event): event is AlertKind => event !== 'error');
-    if (kinds.length === 0) return false;
-    const alert = await this.#store.claimAlert(kinds);
+  async #deliverAlert(kinds: AlertKind[]): Promise<boolean> {
+    const handled = kinds.filter((kind) => this.#handlers.has(kind));
+    if (handled.length === 0) return false;
+    const alert = await this.#store.claimAlert(handled);
     if (!alert) return false;
     try {
       await withTimeout(this.#runHandlers(alert), HANDLER_TIMEOUT_MS, `The "${alert.kind}" handler took too long`);

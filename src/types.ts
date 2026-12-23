@@ -87,6 +87,11 @@ export interface DuplicateInfo {
 }
 
 export interface OutboxEvents {
+  /**
+   * The server accepted the email, its copy was found in Sent, or the owner answered "sent".
+   * `email.confirmedBy` says which. Saved only while a worker with a handler ran in the last 7 days.
+   */
+  sent: (email: OutboxEmail) => unknown;
   /** The Sent checks are over and we still can't tell. Decide with `resolve(id, ...)`. Fires again if a resend is refused. */
   unknown: (email: OutboxEmail) => unknown;
   /** The email was certainly not accepted, by any attempt, and no automatic retry is left. */

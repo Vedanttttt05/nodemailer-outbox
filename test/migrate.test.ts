@@ -161,11 +161,12 @@ it.concurrent('the pause survives, and then every email goes on where it was', a
     sending: 'unknown 1',
   };
   const keys = (name: string) => t.events.filter((e) => e.name === name).map((e) => e.args[0].key).sort();
-  await waitFor(() => keys('unknown').length === 3 && keys('failed').length === 1, 'all events');
-  await waitFor(async () => JSON.stringify(Object.entries(await states(t)).sort()) === JSON.stringify(Object.entries(after).sort()), 'all states');
+  await waitFor(() => keys('unknown').length === 3 && keys('sent').length === 4 && keys('failed').length === 1, 'all events');
   await pause(300);
   expect(await states(t)).toEqual(after);
   expect(keys('unknown')).toEqual(['sending', 'unknown, owner not told yet', 'unknown, still checking']);
+  // Not for the emails that were sent before there was such an event.
+  expect(keys('sent')).toEqual(['failed, retried later', 'queued', 'queued after a refused login', 'queued, a resend']);
   expect(keys('failed')).toEqual(['failed for good']);
   expect(t.mailbox.accepted).toHaveLength(4);
 });

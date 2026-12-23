@@ -43,7 +43,7 @@ export const FAST = {
 } satisfies Partial<OutboxOptions>;
 
 type EventName = Exclude<keyof OutboxEvents, 'error'>;
-export const EVENT_NAMES = ['unknown', 'failed', 'duplicate', 'paused'] as const satisfies readonly EventName[];
+export const EVENT_NAMES = ['sent', 'unknown', 'failed', 'duplicate', 'paused'] as const satisfies readonly EventName[];
 
 export interface TestSetup {
   mailbox: FakeMailbox;

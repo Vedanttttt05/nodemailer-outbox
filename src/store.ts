@@ -59,7 +59,7 @@ export type SentCopy = { attempt: number | null };
 export type SentCheckResult = { copies: SentCopy[] } | { error: string };
 
 export type Alert = { id: string } & (
-  | { kind: 'unknown' | 'failed'; email: OutboxEmail }
+  | { kind: 'sent' | 'unknown' | 'failed'; email: OutboxEmail }
   | { kind: 'duplicate'; email: OutboxEmail; info: DuplicateInfo }
   | { kind: 'paused'; info: PauseInfo }
 );
@@ -72,6 +72,8 @@ export interface StoreSettings {
   retryDelayMs: (failures: number) => number;
   /** Offsets from the moment the checks start. */
   sentChecks: number[];
+  /** Whether this process has a handler for the "sent" event. */
+  handlesSent: () => boolean;
 }
 
 /** A Sent check that takes longer than this is assumed dead and given to another worker. */
@@ -79,6 +81,8 @@ const CHECK_LEASE_MS = 120_000;
 /** Longer than an alert handler may take, so a handler is not started twice while it still runs. */
 const ALERT_LEASE_MS = 90_000;
 const MAX_ERROR_PAUSE_MS = 600_000;
+/** How long "sent" events are still saved after the last worker with a handler for them stopped. */
+const SENT_HANDLER_MEMORY = "interval '7 days'";
 
 const EMAIL = 'to_jsonb(emails) AS email';
 /** Adds a number of milliseconds, given as a query parameter, to the database's clock. */
@@ -420,6 +424,17 @@ export class Store {
 
   // ---- Alerts ------------------------------------------------------------------------------
 
+  /**
+   * Notes that a worker here handles "sent" events. The process that finds out that an email was
+   * sent may be another one, without a handler, and has to know whether to save the event.
+   */
+  async noteSentHandler(): Promise<void> {
+    await this.#db.query(
+      `UPDATE nodemailer_outbox.control SET sent_handler_seen_at = now()
+       WHERE sent_handler_seen_at IS NULL OR sent_handler_seen_at < now() - interval '1 hour'`,
+    );
+  }
+
   /** Takes one alert to deliver. It comes back by itself unless `alertHandled` is called. */
   async claimAlert(kinds: AlertKind[]): Promise<Alert | null> {
     const { rows } = await this.#db.query(
@@ -485,6 +500,14 @@ export class Store {
       [id, confirmedBy, rows[0].keep_looking ? this.#settings.sentChecks[0] : null],
     );
     await closeAlerts(client, id);
+    // One row per email would pile up in apps that never handle it.
+    await client.query(
+      `INSERT INTO nodemailer_outbox.alerts (kind, email_id)
+       SELECT 'sent', $1::uuid WHERE $2::boolean OR EXISTS (
+         SELECT 1 FROM nodemailer_outbox.control WHERE sent_handler_seen_at > now() - ${SENT_HANDLER_MEMORY}
+       )`,
+      [id, this.#settings.handlesSent()],
+    );
   }
 
   async #transaction<T>(work: (client: DatabaseClient) => Promise<T>): Promise<T> {
