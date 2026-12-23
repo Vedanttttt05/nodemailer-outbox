@@ -16,3 +16,6 @@ experiment-results/
 test/prisma*/generated/
 test/prisma8/contract.json
 test/prisma8/contract.d.ts
+
+# Personal notes, kept on this computer only
+/LEARN.md
