@@ -5,7 +5,8 @@
  */
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { SMTPServer } from 'smtp-server';
+import { startFakeSmtp } from './fake-smtp.ts';
+import type { FakeSmtp, SmtpHook } from './fake-smtp.ts';
 
 export interface FakeMailboxOptions {
   /** How long an accepted email takes to show up in Sent. */
@@ -20,13 +21,21 @@ export interface FakeMailboxOptions {
   hideSentFlag?: boolean;
   /** Drop IMAP connections once this many emails were accepted. */
   dropImapAfter?: number;
+  /** Called for every IMAP command. "drop" cuts the connection, another string is the answer after the tag. */
+  onImap?: (command: string) => string | void;
+  onSmtp?: SmtpHook;
+  /** Accept OAuth2 logins with exactly this token, over SMTP and IMAP. */
+  accessToken?: () => string;
 }
 
 export interface FakeMailbox {
   smtpPort: number;
   imapPort: number;
+  smtp: FakeSmtp;
   /** Every email the SMTP server accepted. This is the truth, whatever the client believes. */
   accepted: string[];
+  /** Change options while running, for example to repair IMAP. */
+  options: FakeMailboxOptions;
   close(): Promise<void>;
 }
 
@@ -38,41 +47,29 @@ interface StoredMessage {
   source: string;
 }
 
-export async function startFakeMailbox(options: FakeMailboxOptions = {}): Promise<FakeMailbox> {
-  const accepted: string[] = [];
+export async function startFakeMailbox(initial: FakeMailboxOptions = {}): Promise<FakeMailbox> {
+  const options = { ...initial };
   // The folder already holds an older email, as a real one would.
   const sent: StoredMessage[] = [{ uid: 41, source: 'Subject: older email\r\nMessage-ID: <old@example.test>\r\n\r\nhi\r\n' }];
   let uidNext = 42;
   const imapSockets = new Set<net.Socket>();
   const timers = new Set<NodeJS.Timeout>();
 
-  const smtp = new SMTPServer({
-    disabledCommands: ['STARTTLS'],
-    allowInsecureAuth: true,
-    logger: false,
-    onAuth(auth, _session, callback) {
-      const ok = auth.username === FAKE_AUTH.user && auth.password === FAKE_AUTH.pass;
-      callback(ok ? null : new Error('Invalid login'), ok ? { user: FAKE_AUTH.user } : undefined);
-    },
-    onData(stream, _session, callback) {
-      const chunks: Buffer[] = [];
-      stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-      stream.on('end', () => {
-        const source = Buffer.concat(chunks).toString('utf8');
-        accepted.push(source);
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          sent.push({ uid: uidNext++, source: options.rewrite?.(source) ?? source });
-        }, options.sentDelayMs ?? 0);
-        timers.add(timer);
-        callback(null, 'OK accepted');
-        if (options.dropImapAfter !== undefined && accepted.length >= options.dropImapAfter) {
-          for (const socket of imapSockets) socket.destroy();
-        }
-      });
+  const smtp = await startFakeSmtp({
+    auth: FAKE_AUTH,
+    ...(options.accessToken && { accessToken: options.accessToken }),
+    ...(options.onSmtp && { hook: options.onSmtp }),
+    onAccepted(source) {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        sent.push({ uid: uidNext++, source: options.rewrite?.(source) ?? source });
+      }, options.sentDelayMs ?? 0);
+      timers.add(timer);
+      if (options.dropImapAfter !== undefined && smtp.accepted.length >= options.dropImapAfter) {
+        for (const socket of imapSockets) socket.destroy();
+      }
     },
   });
-  smtp.on('error', () => {});
 
   const imap = net.createServer((socket) => {
     imapSockets.add(socket);
@@ -80,23 +77,18 @@ export async function startFakeMailbox(options: FakeMailboxOptions = {}): Promis
     socket.on('error', () => {});
     serveImap(socket, sent, () => uidNext, options);
   });
-
-  await Promise.all([
-    new Promise<void>((resolve) => smtp.listen(0, '127.0.0.1', () => resolve())),
-    new Promise<void>((resolve) => imap.listen(0, '127.0.0.1', () => resolve())),
-  ]);
+  await new Promise<void>((resolve) => imap.listen(0, '127.0.0.1', () => resolve()));
 
   return {
-    smtpPort: (smtp.server.address() as AddressInfo).port,
+    smtpPort: smtp.port,
     imapPort: (imap.address() as AddressInfo).port,
-    accepted,
+    smtp,
+    accepted: smtp.accepted,
+    options,
     async close() {
       for (const timer of timers) clearTimeout(timer);
       for (const socket of imapSockets) socket.destroy();
-      await Promise.all([
-        new Promise<void>((resolve) => smtp.close(() => resolve())),
-        new Promise<void>((resolve) => imap.close(() => resolve())),
-      ]);
+      await Promise.all([smtp.close(), new Promise<void>((resolve) => imap.close(() => resolve()))]);
     },
   };
 }
@@ -144,11 +136,20 @@ function serveImap(socket: net.Socket, sent: StoredMessage[], uidNext: () => num
       args = more.join(' ');
     }
     const ok = (text = 'done') => send(`${tag} OK ${text}`);
+    const instead = options.onImap?.(name);
+    if (instead === 'drop') return void socket.destroy();
+    if (instead) return send(`${tag} ${instead}`);
 
     switch (name) {
       case 'CAPABILITY':
-        send('* CAPABILITY IMAP4rev1 SPECIAL-USE X-GM-EXT-1');
+        send('* CAPABILITY IMAP4rev1 SPECIAL-USE X-GM-EXT-1 SASL-IR AUTH=XOAUTH2');
         return ok();
+      case 'AUTHENTICATE': {
+        const token = Buffer.from(words(args)[1] ?? '', 'base64').toString();
+        return options.accessToken && token.includes(`auth=Bearer ${options.accessToken()}\x01`)
+          ? ok()
+          : send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials`);
+      }
       case 'LOGIN': {
         const [user, pass] = words(args);
         return user === FAKE_AUTH.user && pass === FAKE_AUTH.pass
