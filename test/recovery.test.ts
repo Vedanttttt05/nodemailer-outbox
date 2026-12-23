@@ -145,9 +145,11 @@ describe('a resend', () => {
   });
 
   it.concurrent('that crosses with a late copy is reported as a duplicate, with both attempts', async ({ onTestFinished }) => {
-    const t = await setup(onTestFinished, { onSmtp: dropFirst('accepted'), sentDelayMs: 700 }, { sentChecks: [40, 200, 1000, 5000] });
+    const { promise: sentAfter, resolve: showInSent } = Promise.withResolvers<void>();
+    const t = await setup(onTestFinished, { onSmtp: dropFirst('accepted'), sentAfter }, { sentChecks: [40, 200, 1000, 5000] });
     const id = await anUnknownEmail(t);
     await t.outbox.resolve(id, 'resend'); // the first copy is not visible yet
+    showInSent();
     const event = await waitFor(() => eventsNamed(t, 'duplicate')[0]);
     expect(event.args).toEqual([expect.objectContaining({ id, state: 'sent' }), { copies: 2, attempts: [1, 2] }]);
     expect(t.mailbox.accepted).toHaveLength(2);
@@ -223,9 +225,11 @@ describe('a resend that is refused', () => {
   });
 
   it.concurrent.for(refusals)('(%s) still finds a first copy that appears late in Sent', async ([, step, reply], { onTestFinished }) => {
-    const t = await setup(onTestFinished, { onSmtp: hook('accepted', step, reply), sentDelayMs: 700 }, { sentChecks: [40, 200, 1000, 5000] });
+    const { promise: sentAfter, resolve: showInSent } = Promise.withResolvers<void>();
+    const t = await setup(onTestFinished, { onSmtp: hook('accepted', step, reply), sentAfter }, { sentChecks: [40, 200, 1000, 5000] });
     const id = await anUnknownEmail(t);
     expect(await t.outbox.resolve(id, 'resend')).toMatchObject({ state: 'queued' }); // the first copy is not visible yet
+    showInSent();
     expect(await waitForState(t.outbox, id, 'sent')).toMatchObject({ attempt: 2, confirmedBy: 'sent-folder' });
     await pause(300);
     expect(t.mailbox.accepted).toHaveLength(1);

@@ -11,6 +11,8 @@ import type { FakeSmtp, SmtpHook } from './fake-smtp.ts';
 export interface FakeMailboxOptions {
   /** How long an accepted email takes to show up in Sent. */
   sentDelayMs?: number;
+  /** Accepted emails show up in Sent only after this, so a test doesn't depend on the computer's speed. */
+  sentAfter?: Promise<void>;
   /** Changes the stored copy, like a provider that rewrites headers. */
   rewrite?: (source: string) => string;
   /** Header names SEARCH HEADER can find. Others match nothing. Default: all headers. */
@@ -60,11 +62,15 @@ export async function startFakeMailbox(initial: FakeMailboxOptions = {}): Promis
     ...(options.accessToken && { accessToken: options.accessToken }),
     ...(options.onSmtp && { hook: options.onSmtp }),
     onAccepted(source) {
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        sent.push({ uid: uidNext++, source: options.rewrite?.(source) ?? source });
-      }, options.sentDelayMs ?? 0);
-      timers.add(timer);
+      const show = () => void sent.push({ uid: uidNext++, source: options.rewrite?.(source) ?? source });
+      if (options.sentAfter) void options.sentAfter.then(show);
+      else {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          show();
+        }, options.sentDelayMs ?? 0);
+        timers.add(timer);
+      }
       if (options.dropImapAfter !== undefined && smtp.accepted.length >= options.dropImapAfter) {
         for (const socket of imapSockets) socket.destroy();
       }
