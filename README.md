@@ -110,7 +110,7 @@ await db.transaction(async (tx) => {
 | `queued` | Waiting for a worker | Gets sent |
 | `sending` | A worker has it | |
 | `sent` | The server accepted it | Nothing |
-| `failed` | Certainly not accepted | Temporary errors are retried, for up to about 12 hours. After that, or after a permanent error, you get a `failed` event. `outbox.retry(id)` tries again |
+| `failed` | Certainly not accepted, by any attempt | Temporary errors are retried, for up to about 12 hours. After that, or after a permanent error, you get a `failed` event. `outbox.retry(id)` tries again |
 | `unknown` | It may or may not have been accepted | The Sent folder is checked for 75 minutes. If the email isn't found, you get an `unknown` event |
 
 ### Answering an `unknown` email
@@ -127,6 +127,8 @@ await outbox.resolve(id, 'resend'); // send it again
 - the old attempt could still be running (`ATTEMPT_MAY_BE_RUNNING`): try again a few minutes later.
 - the Sent folder can't be read (`SENT_CHECK_FAILED`): fix that, or pass `{ skipSentCheck: true }` to resend anyway.
 
+If the resend is refused, the email becomes `unknown` again and never `failed`, because the first attempt may still have been accepted. The Sent checks start again, and you get another `unknown` event if the email isn't found. `email.error` says why the resend was refused.
+
 **The remaining risk:** if the first copy shows up in Sent only after that last check, the recipient gets both. You then get a `duplicate` event.
 
 ### Events
@@ -134,7 +136,7 @@ await outbox.resolve(id, 'resend'); // send it again
 | Event | When |
 | --- | --- |
 | `unknown` (email) | The checks are over and it's still unclear |
-| `failed` (email) | Refused, and no automatic retry is left |
+| `failed` (email) | Certainly not accepted, and no automatic retry is left |
 | `duplicate` (email, info) | More than one copy went out |
 | `paused` (info) | A problem with the whole account stopped all sending |
 | `error` (error) | Something else went wrong, such as a lost database connection. The worker keeps going |
@@ -143,7 +145,7 @@ All except `error` are saved in the database and repeated until your handler fin
 
 ### When sending pauses
 
-Some problems would make every email fail. Then all workers pause, the current email goes back into the queue, and you get a `paused` event with one of these reasons:
+Some problems would make every email fail. Then all workers pause, the current email goes back into the queue (or to `unknown`, if it was a resend), and you get a `paused` event with one of these reasons:
 
 | Reason | What happened |
 | --- | --- |

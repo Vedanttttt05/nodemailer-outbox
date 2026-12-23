@@ -100,7 +100,7 @@ export class Outbox {
     return email && toEmail(email);
   }
 
-  /** Puts a `failed` email back into the queue. Safe, because a failed email was certainly not accepted. */
+  /** Puts a `failed` email back into the queue. Safe, because no attempt of a failed email was accepted. */
   async retry(id: string): Promise<OutboxEmail> {
     const email = await this.#store.retry(id);
     this.#wake();

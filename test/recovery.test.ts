@@ -181,6 +181,72 @@ describe('a resend', () => {
   });
 });
 
+/** The first attempt was unclear, so refusing the second one doesn't prove that nothing was accepted. */
+describe('a resend that is refused', () => {
+  const refusals: [string, SmtpStep, string, string | null][] = [
+    ['temporary', 'rcpt', '450 4.2.1 Try later', null],
+    ['permanent', 'rcpt', '550 5.1.1 No such user', null],
+    ['login', 'auth', '535 5.7.8 Username and Password not accepted', 'login'],
+    ['connection', 'connect', '554 5.7.1 Client host blocked', 'blocked'],
+  ];
+  /** The first connection breaks at `first`, the second one gets `reply`, later ones work. */
+  const hook = (first: SmtpStep, step: SmtpStep, reply: string): SmtpHook => (name, { connection }) => {
+    if (connection === 1 && name === first) return 'drop';
+    return connection === 2 && name === step ? reply : undefined;
+  };
+
+  it.concurrent.for(refusals)('(%s) goes back to the owner, and is never retried by itself', async ([, step, reply, pauseReason], { onTestFinished }) => {
+    const t = await setup(onTestFinished, { onSmtp: hook('message', step, reply) });
+    const id = await anUnknownEmail(t);
+    await waitFor(() => eventsNamed(t, 'unknown')[0]);
+    await t.outbox.resolve(id, 'resend');
+
+    // The checks start again, and then the owner is asked again.
+    const event = await waitFor(() => eventsNamed(t, 'unknown')[1], 'a second "unknown" event');
+    expect(event.args[0]).toMatchObject({ id, state: 'unknown', attempt: 2, retryAt: null, sentCheck: { result: 'not-found' } });
+    expect(event.args[0].error).toContain(reply);
+    expect((await t.pool.query('SELECT checks_done FROM nodemailer_outbox.emails')).rows[0].checks_done).toBe(4);
+    await expect(t.outbox.retry(id)).rejects.toMatchObject({ code: 'WRONG_STATE' });
+
+    expect((await t.outbox.paused())?.reason ?? null).toBe(pauseReason);
+    if (pauseReason) await t.outbox.resume();
+    await pause(300); // longer than all retry delays
+    expect(await t.outbox.get(id)).toMatchObject({ state: 'unknown', attempt: 2 });
+    expect(t.mailbox.smtp.counts.connections).toBe(2);
+    expect(eventsNamed(t, 'failed')).toHaveLength(0);
+    expect(eventsNamed(t, 'unknown')).toHaveLength(2);
+
+    // Only the owner can send it again.
+    await t.outbox.resolve(id, 'resend');
+    expect(await waitForState(t.outbox, id, 'sent')).toMatchObject({ attempt: 3, confirmedBy: 'smtp' });
+    expect(t.mailbox.accepted).toHaveLength(1);
+  });
+
+  it.concurrent.for(refusals)('(%s) still finds a first copy that appears late in Sent', async ([, step, reply], { onTestFinished }) => {
+    const t = await setup(onTestFinished, { onSmtp: hook('accepted', step, reply), sentDelayMs: 700 }, { sentChecks: [40, 200, 1000, 5000] });
+    const id = await anUnknownEmail(t);
+    expect(await t.outbox.resolve(id, 'resend')).toMatchObject({ state: 'queued' }); // the first copy is not visible yet
+    expect(await waitForState(t.outbox, id, 'sent')).toMatchObject({ attempt: 2, confirmedBy: 'sent-folder' });
+    await pause(300);
+    expect(t.mailbox.accepted).toHaveLength(1);
+    expect(t.mailbox.smtp.counts.connections).toBe(2);
+    for (const name of ['failed', 'unknown', 'duplicate']) expect(eventsNamed(t, name)).toHaveLength(0);
+  });
+
+  it.concurrent('stays with the owner however often it is refused', async ({ onTestFinished }) => {
+    // The attempt right before the last one was clearly refused. The first one still counts.
+    const t = await setup(onTestFinished, {
+      onSmtp: (name, { connection }) => (connection === 1 ? (name === 'message' ? 'drop' : undefined) : name === 'rcpt' ? '550 5.1.1 No such user' : undefined),
+    });
+    const id = await anUnknownEmail(t);
+    for (const attempt of [2, 3]) {
+      await t.outbox.resolve(id, 'resend');
+      await waitForState(t.outbox, id, 'unknown', (e) => e.attempt === attempt);
+    }
+    expect(eventsNamed(t, 'failed')).toHaveLength(0);
+  });
+});
+
 it.concurrent('a slow worker that reports after its lease ran out still counts', async ({ onTestFinished }) => {
   // Another worker declares the email unknown while the first one waits for the reply.
   const t = await setup(onTestFinished, { onSmtp: (step) => (step === 'accepted' ? pause(500) : undefined), sentDelayMs: HIDDEN });

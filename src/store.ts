@@ -197,16 +197,21 @@ export class Store {
         return;
       }
 
+      if (result.kind === 'account') await pause(client, result.reason, result.detail);
+      if (result.kind === 'unclear') return this.#markUnknown(client, id, result.detail);
+      if (await mayHaveGoneOutBefore(client, id, attempt)) {
+        // Refusing this attempt says nothing about an earlier one. So look in Sent again, then ask the owner.
+        return this.#markUnknown(client, id, `${result.detail} (An earlier attempt may have been accepted)`);
+      }
+
       switch (result.kind) {
-        case 'unclear':
-          return this.#markUnknown(client, id, result.detail);
         case 'account':
           await client.query(
             `UPDATE nodemailer_outbox.emails
              SET state = 'queued', due_at = now(), lease_until = NULL, last_error = $2 WHERE id = $1`,
             [id, result.detail],
           );
-          return pause(client, result.reason, result.detail);
+          return;
         case 'temporary':
         case 'permanent': {
           const failures = email.failures + 1;
@@ -514,6 +519,16 @@ async function requeue(client: Queryable, id: string): Promise<EmailRow> {
   );
   await closeAlerts(client, id);
   return firstEmail(rows)!;
+}
+
+/** True if an attempt before this one was unclear. Then a refusal doesn't prove that the email was not accepted. */
+async function mayHaveGoneOutBefore(client: Queryable, id: string, attempt: number): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM nodemailer_outbox.attempts
+     WHERE email_id = $1 AND attempt < $2 AND outcome IS DISTINCT FROM 'not-accepted' LIMIT 1`,
+    [id, attempt],
+  );
+  return rows.length > 0;
 }
 
 /** The owner has decided, or the question answered itself. An old alert would only confuse. */

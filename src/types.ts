@@ -87,9 +87,9 @@ export interface DuplicateInfo {
 }
 
 export interface OutboxEvents {
-  /** The Sent checks are over and we still can't tell. Decide with `resolve(id, ...)`. */
+  /** The Sent checks are over and we still can't tell. Decide with `resolve(id, ...)`. Fires again if a resend is refused. */
   unknown: (email: OutboxEmail) => unknown;
-  /** The email was refused, and no automatic retry is left. */
+  /** The email was certainly not accepted, by any attempt, and no automatic retry is left. */
   failed: (email: OutboxEmail) => unknown;
   /** More than one copy of the email went out. */
   duplicate: (email: OutboxEmail, info: DuplicateInfo) => unknown;

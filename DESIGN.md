@@ -35,8 +35,9 @@ All times come from the Postgres clock, so workers on machines with wrong clocks
 ```
 
 - `sent` means the SMTP server accepted the email. It can still bounce later.
-- `failed` with a retry time will be retried by itself. Without one it waits for `outbox.retry(id)`.
+- `failed` means that certainly no attempt was accepted. With a retry time it will be retried by itself. Without one it waits for `outbox.retry(id)`.
 - `unknown -> queued` happens only through `outbox.resolve(id, "resend")`.
+- After an unclear attempt, a refused resend goes from `sending` back to `unknown`, never to `failed` or `queued`. See [Resending](#resending).
 
 ## One attempt
 
@@ -65,6 +66,8 @@ Nodemailer reports the same error for a lost connection at every step (measured 
 | Body started, then no clear `4xx` or `5xx` reply | **can't tell** | `unknown` |
 | Lease ran out | **can't tell** | `unknown` |
 
+This table is about one attempt. If an earlier attempt of the same email was unclear, every "no" leads to `unknown` instead, because that earlier attempt may have been accepted.
+
 Retries wait 30s, 1min, 2min and so on up to 4h, with some randomness, for at most 12 attempts (about 12 hours). All of it is configurable.
 
 An account problem would fail every email in the queue, so it pauses all workers until `outbox.resume()`. It is recognized by the login error, by reply codes that Google and Microsoft document (such as `5.4.5`, Gmail's daily limit), or by the words "daily ... limit". The pause is stored in the database and survives a restart. `454 Too many sign-in attempts` is temporary, so it is retried and does not pause.
@@ -86,6 +89,7 @@ A `5xx` reply before the login, such as `554 5.7.1 Service unavailable; client h
 | Reply received, not yet saved | `sending` | **once** | Same |
 | `sent` committed | `sent` | once | Nothing to do |
 | Attempt failed before the body, saved | `failed` | nothing | Retried on schedule |
+| Resend refused, saved | `unknown` | nothing, or once by the unclear attempt | Sent is checked again, then the owner decides |
 | During a Sent check | `unknown` | - | Another worker repeats the check |
 | During your alert handler | unchanged | - | The handler runs again |
 | `resolve(id, "resend")` before its commit | `unknown` | - | Still waiting for the owner |
@@ -117,7 +121,9 @@ Checks run 5s, 15s, 45s, 2min, 5min, 10min, 20min, 40min and 75min after the ema
 2. Checks Sent once more. If the email is there, it becomes `sent` and is not resent. If IMAP fails, it refuses; the owner can pass `{ skipSentCheck: true }`.
 3. Sets `queued`. The next attempt has the same `Message-ID` and `X-Outbox-Id`, and a higher `X-Outbox-Attempt`.
 
-After a resend, the library keeps checking Sent on the same schedule. If more than one copy went out, the `duplicate` event says how many, and which attempts they came from.
+If the next attempt is refused, that says nothing about the unclear one before it. So the email goes back to `unknown`, whether the refusal was temporary, permanent or an account problem (which also pauses sending). The Sent checks start from the beginning, and find the first copy if it appears late. If they find nothing, the owner gets a new `unknown` event. Nothing is retried automatically, and `retry()` refuses, because the email isn't `failed`.
+
+After a resend that was accepted, the library keeps checking Sent on the same schedule. If more than one copy went out, the `duplicate` event says how many, and which attempts they came from.
 
 **What can still go wrong:** the first copy may appear in Sent only after the final check, or a frozen worker may wake up at exactly the wrong moment. Both give the recipient two emails. The provider does not prevent this: in our test Gmail delivered both.
 
@@ -125,7 +131,7 @@ After a resend, the library keeps checking Sent on the same schedule. If more th
 
 `unknown`, `duplicate`, `paused` and `failed` events are saved in the same transaction as the change they report. An alert counts as handled when your handler returns, or its promise resolves. Otherwise it is repeated, also after a restart. **So a handler can run twice for the same event.**
 
-`failed` was not in the original plan. Without it, an email that is refused for good would be lost silently. It fires only when no automatic retry is left.
+`failed` was not in the original plan. Without it, an email that is refused for good would be lost silently. It fires only when no automatic retry is left, and never for an email with an unclear attempt.
 
 ## Reusing a key
 
