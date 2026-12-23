@@ -1,0 +1,19 @@
+{
+  "name": "nodemailer-outbox-prisma8-test",
+  "private": true,
+  "type": "module",
+  "description": "Checks fromPrisma8() against the real Prisma 8. Separate, so the library itself doesn't depend on Prisma.",
+  "scripts": {
+    "test": "prisma contract emit && tsc -p . && node --test prisma8.test.ts"
+  },
+  "dependencies": {
+    "@prisma/orm-family-sql": "^8.0.1",
+    "@prisma/orm-framework": "^8.0.1",
+    "@prisma/orm-postgres": "^8.0.1",
+    "@prisma/orm-target-postgres": "^8.0.1",
+    "@prisma/orm-toolchain": "^8.0.1",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "prisma": "^8.0.1"
+  }
+}
