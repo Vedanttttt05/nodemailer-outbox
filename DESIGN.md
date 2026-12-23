@@ -12,8 +12,8 @@ All tables live in their own Postgres schema, `nodemailer_outbox`, so tools that
 |---|---|---|
 | `emails` | email | `key` (unique), content, attachment paths with size and SHA-256, fixed `message_id`, `state`, current `attempt` number, lease, retry time, Sent-check progress, final result |
 | `attempts` | time an email was handed to a worker | attempt number, start, finish, outcome, server reply, copies seen in Sent |
-| `alerts` | thing the owner must hear about | kind, details, when to deliver next, when it was handled |
-| `control` | (one row) | whether sending is paused, why, since when |
+| `alerts` | event the app must hear about | kind, details, when to deliver next, when it was handled |
+| `control` | (one row) | whether sending is paused, why, since when; the version of the tables; when a worker with a `sent` handler last ran |
 
 All times come from the Postgres clock, so workers on machines with wrong clocks still agree.
 
@@ -32,14 +32,20 @@ All times come from the Postgres clock, so workers on machines with wrong clocks
      |  retry: automatic for temporary        |
      |  errors, or by the owner               |
      +----------------------------------------+
+
+   queued, failed ---- owner cancels ----> cancelled
+                       (not a resend after an unclear attempt)
 ```
 
 - `sent` means the SMTP server accepted the email. It can still bounce later.
 - `failed` means that certainly no attempt was accepted. With a retry time it will be retried by itself. Without one it waits for `outbox.retry(id)`.
 - `unknown -> queued` happens only through `outbox.resolve(id, "resend")`.
+- `cancelled` is final, and certainly no attempt was accepted. See [Cancelling](#cancelling).
 - After an unclear attempt, a refused resend goes from `sending` back to `unknown`, never to `failed` or `queued`. See [Resending](#resending).
 
 ## One attempt
+
+Before it, the worker asks `canSend`, if the app has set it and an email is due. Only `true` lets it go on. This comes before the claim, so a "no", an error or a function that hangs leaves the email `queued` and untouched. It also comes before the time limit of the attempt starts, so a slow answer doesn't shorten the time for sending. There is one place where emails are claimed, so it covers retries and resends without extra code.
 
 1. In one transaction, claim a due email with `FOR UPDATE SKIP LOCKED`, set `sending`, add 1 to `attempt`, set the lease, and insert the `attempts` row. **Commit.** The commit waits for the disk even if the database has `synchronous_commit = off`, because losing it could cause a second send.
 2. Read the attachments and compare them with the saved size and hash. The bytes that were checked are the bytes that are sent.
@@ -74,6 +80,14 @@ An account problem would fail every email in the queue, so it pauses all workers
 
 A `5xx` reply before the login, such as `554 5.7.1 Service unavailable; client host blocked`, is about the connection. The server doesn't know the email yet, so every other email would get the same reply. It pauses with the reason `blocked`. If the server refuses EHLO, Nodemailer tries HELO. If the server hangs up then, the reply to EHLO counts. A `5xx` reply to MAIL FROM or RCPT TO fails only that email, unless it names an account problem, because one bad address must not stop the queue.
 
+## What the failure was about
+
+`failure_reason` and `reply_code` say in a structured way what `last_error` says in words. They only inform the app. Whether an email is retried is decided by the table above, and never by the reason.
+
+The reason follows the SMTP command that was refused, not the text of the reply, because every server words it differently. `recipient` is used only for a refused RCPT TO. Two replies at that point are not about the recipient: `421`, which means that the server is hanging up (`connection`), and account problems (`other`). A MAIL FROM that is refused because of the announced size counts as `content`.
+
+Attempts made by 0.1.0 have no reason. It is not guessed from the old text.
+
 ## Crash table
 
 "Crash" means the process dies right after the step.
@@ -93,6 +107,12 @@ A `5xx` reply before the login, such as `554 5.7.1 Service unavailable; client h
 | During a Sent check | `unknown` | - | Another worker repeats the check |
 | During your alert handler | unchanged | - | The handler runs again |
 | `resolve(id, "resend")` before its commit | `unknown` | - | Still waiting for the owner |
+| `resolve(id, "sent")` before its commit | `unknown` | - | Still waiting for the owner |
+| `sent` committed, event not delivered yet | `sent` | - | A worker delivers the `sent` event |
+| While `canSend` runs | `queued` | nothing | Another worker asks again |
+| `cancel()` before its commit | `queued` or `failed` | nothing | The email goes out as if nobody had cancelled |
+| `cancel()` committed | `cancelled` | nothing | Nothing to do |
+| `migrate()` before its commit | the old tables, unchanged | - | The next `migrate()` starts again |
 
 An email that was never sent can end up `unknown`. That is on purpose: the library can't tell this case from the others, and guessing is what causes duplicates.
 
@@ -127,11 +147,32 @@ After a resend that was accepted, the library keeps checking Sent on the same sc
 
 **What can still go wrong:** the first copy may appear in Sent only after the final check, or a frozen worker may wake up at exactly the wrong moment. Both give the recipient two emails. The provider does not prevent this: in our test Gmail delivered both.
 
+## Cancelling
+
+`cancel()` promises that the email will not go out, so it works only when that is certain.
+
+- It locks the row and then looks at the state. A worker that claims the same email has either committed before, and then the state is `sending` and `cancel()` refuses. Or it comes later, and `SKIP LOCKED` makes it take another email.
+- `queued` alone is not enough: a resend is `queued` too, and its first copy may have gone out. So it also refuses if any attempt was unclear or never reported back. The email would otherwise say "cancelled" while the recipient has it.
+- An email that is `queued` again after an account problem can be cancelled, because that attempt was certainly refused.
+- The key stays taken. Otherwise a repeated `send()`, which should be harmless, would send the cancelled email.
+
 ## Alerts
 
-`unknown`, `duplicate`, `paused` and `failed` events are saved in the same transaction as the change they report. An alert counts as handled when your handler returns, or its promise resolves. Otherwise it is repeated, also after a restart. **So a handler can run twice for the same event.**
+`unknown`, `duplicate`, `paused`, `failed` and `sent` events are saved in the same transaction as the change they report. An alert counts as handled when your handler returns, or its promise resolves. Otherwise it is repeated, also after a restart. **So a handler can run twice for the same event.**
 
 `failed` was not in the original plan. Without it, an email that is refused for good would be lost silently. It fires only when no automatic retry is left, and never for an email with an unclear attempt.
+
+### The `sent` event
+
+It is saved in the one place that sets `sent`, so it covers all three ways to get there: a `250`, a copy found in Sent, and the owner's answer.
+
+There is one such event per email, so an app without a handler would collect rows that nobody ever handles. But the process that finds out may not be the one with the handler, for example when the owner answers in a web process. So a worker with a `sent` handler notes the time in `control`, about once an hour. The event is saved if this process has a handler, or if that note is less than 7 days old.
+
+- An app that never uses `sent` gets no rows.
+- An app that stops using it collects at most 7 more days of them.
+- If all workers with a handler are down for more than 7 days while another process sends, those events are lost.
+
+`sent` events have their own loop. Otherwise thousands of them, or one slow handler, could hold up an `unknown` or `paused` event.
 
 ## Reusing a key
 
@@ -140,6 +181,18 @@ After a resend that was accepted, the library keeps checking Sent on the same sc
 ## Using it in a transaction
 
 `tx` is any object with `query(sql, params)` that returns `{ rows }`. A `pg` client already is one. Prisma gets small adapters, `fromPrisma7(tx)` and `fromPrisma8(tx)`. They need no dependency on Prisma.
+
+## Upgrading the tables
+
+`control.schema_version` says which version the tables have. `migrate()` runs the missing steps, all in one transaction. An empty database goes through the same steps, so both end up with the same tables.
+
+- **A crash in the middle changes nothing**, because Postgres rolls back the whole transaction.
+- **If nothing is missing, it locks no table.** Every start of an app calls it, and a lock would have to wait for open transactions and hold up all emails behind it.
+- **It doesn't deadlock with running workers.** They lock `emails` and `alerts` in both orders, so no order is safe for the upgrade. It asks for all tables at once, gives up after 0.2 seconds, and tries again.
+- **Workers check the version before they do anything.** On old tables, a worker could send an email and then fail to save the result.
+- 0.1.0 workers can keep running on the new tables. They ignore `cancelled` emails and save no `sent` events and no failure reasons.
+
+Checked on 23 December 2026 with the published 0.1.0: two of its workers kept sending while the tables were upgraded, 25 times, with 100 emails each. Every email was accepted exactly once, without errors.
 
 ## What the experiment showed
 

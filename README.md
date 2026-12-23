@@ -1,5 +1,9 @@
 # nodemailer-outbox
 
+[![npm](https://img.shields.io/npm/v/nodemailer-outbox)](https://www.npmjs.com/package/nodemailer-outbox)
+[![CI](https://github.com/Vedanttttt05/nodemailer-outbox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Vedanttttt05/nodemailer-outbox/actions/workflows/ci.yml)
+[![Licence: MIT](https://img.shields.io/npm/l/nodemailer-outbox?label=licence)](LICENSE)
+
 **If your app crashes mid-send, this checks whether the email went out, and never blindly resends.**
 
 Your app sends an invoice. The mail server accepts it, and then your app crashes before it hears back. Was the invoice sent? If you retry, the customer may get it twice. If you don't, maybe never.
@@ -52,7 +56,7 @@ outbox.on('unknown', async (email) => {
   await notifyAdmin(`Did "${email.subject}" reach ${email.to}? Email ${email.id}`);
 });
 
-await outbox.migrate(); // creates the tables, in their own schema "nodemailer_outbox"
+await outbox.migrate(); // creates or upgrades the tables, in their own schema "nodemailer_outbox"
 outbox.start(); // starts the worker in this process
 
 await outbox.send({
@@ -68,6 +72,8 @@ await outbox.send({
 `send()` only saves the email. A worker delivers it.
 
 `key` is your own name for the email. Calling `send()` again with the same key returns the existing email instead of sending another. The same key with different content throws an error.
+
+`await outbox.get(id)` and `await outbox.getByKey(key)` return the email as it is now, or `null`.
 
 You can run workers in several processes. Call `await outbox.stop()` before your app exits, so an email that is being sent can finish.
 
@@ -114,6 +120,7 @@ await db.transaction(async (tx) => {
 | `sent` | The server accepted it | Nothing |
 | `failed` | Certainly not accepted, by any attempt | Temporary errors are retried, for up to about 12 hours. After that, or after a permanent error, you get a `failed` event. `outbox.retry(id)` tries again |
 | `unknown` | It may or may not have been accepted | The Sent folder is checked for 75 minutes. If the email isn't found, you get an `unknown` event |
+| `cancelled` | You stopped it before it went out | Nothing |
 
 ### Answering an `unknown` email
 
@@ -133,10 +140,42 @@ If the resend is refused, the email becomes `unknown` again and never `failed`, 
 
 **The remaining risk:** if the first copy shows up in Sent only after that last check, the recipient gets both. You then get a `duplicate` event.
 
+### Cancelling an email
+
+```js
+await outbox.cancel(id);
+```
+
+This works only while it is certain that the email did not go out:
+
+- `queued` and `failed` emails become `cancelled`, and are never sent. If a worker takes the email at the same moment, only one of the two wins.
+- In any other state it throws `WRONG_STATE`. An email that is being sent can't be stopped.
+- For a resend it throws `MAY_HAVE_BEEN_SENT`, even while the resend is still `queued`, because the first attempt may have been accepted.
+
+It is final. The key stays taken, so `send()` with the same key returns the cancelled email. To send it after all, use a new key.
+
+### Why an email failed
+
+`email.error` is a text for people. `email.failure` is the same for your code, for example `{ reason: 'recipient', replyCode: 550 }`. It is about the last attempt.
+
+| `reason` | Meaning |
+| --- | --- |
+| `recipient` | The server refused the recipient (`RCPT TO`) |
+| `sender` | The server refused the sender (`MAIL FROM`) |
+| `content` | The server refused the email after reading it, or it is too large |
+| `attachment` | A file is missing, unreadable or changed |
+| `connection` | The server could not be reached, refused the connection before the login, or the connection was lost or timed out |
+| `other` | Anything else, such as a refused login, a sending limit, or a worker that never reported back |
+
+`replyCode` is the SMTP reply code, or `null` if the server did not reply.
+
+**`recipient` doesn't always mean that the address is wrong.** Some servers refuse every recipient when they don't like your IP address or your sender. Read `email.error` before you delete a customer's address.
+
 ### Events
 
 | Event | When |
 | --- | --- |
+| `sent` (email) | The server accepted the email, it was found in Sent, or you answered `sent`. `email.confirmedBy` says which: `smtp`, `sent-folder` or `owner` |
 | `unknown` (email) | The checks are over and it's still unclear |
 | `failed` (email) | Certainly not accepted, and no automatic retry is left |
 | `duplicate` (email, info) | More than one copy went out |
@@ -144,6 +183,8 @@ If the resend is refused, the email becomes `unknown` again and never `failed`, 
 | `error` (error) | Something else went wrong, such as a lost database connection. The worker keeps going |
 
 All except `error` are saved in the database and repeated until your handler finishes without an error. **So a handler can run twice for the same event**, for example after a crash.
+
+`sent` events are only saved if your app uses them: a worker with a `sent` handler must have run in the last 7 days. The other processes don't need the handler. Emails that were sent before you added it don't get an event.
 
 ### When sending pauses
 
@@ -165,6 +206,21 @@ await outbox.resume();
 
 A pause survives restarts. `await outbox.paused()` tells you the reason, or `null`.
 
+### Deciding when to send
+
+```js
+const outbox = createOutbox({
+  // ...
+  canSend: async () => (await getSettings()).emailsEnabled,
+});
+```
+
+The worker asks `canSend` before it takes an email, also for retries and resends. Unless the answer is `true`, it takes nothing and asks again later. If the function throws, or takes longer than a minute, you also get an `error` event. Sent checks and events go on.
+
+- It belongs to one process. Set it in every process that calls `start()`.
+- `true` doesn't promise that an email goes out, because another worker may take it first.
+- It doesn't stop an email that is already being sent.
+
 ## Settings
 
 | Option | Default | |
@@ -175,6 +231,7 @@ A pause survives restarts. `await outbox.paused()` tells you the reason, or `nul
 | `sentChecks` | 5 s, 15 s, 45 s, 2, 5, 10, 20, 40, 75 min | When to look in Sent, in milliseconds after the email became `unknown` |
 | `sendTimeoutMs` | 2 min | Limit for one attempt |
 | `leaseMs` | 1.5 x `sendTimeoutMs` | After this long without a result, the email becomes `unknown` |
+| `canSend` | | A function that is asked before each email. See [Deciding when to send](#deciding-when-to-send) |
 | `concurrency` | 1 | Emails sent at the same time by one process |
 | `pollMs` | 1 s | How often to look for work |
 
@@ -197,6 +254,8 @@ WHERE (state = 'sent' AND next_check_at IS NULL AND sent_at < now() - interval '
 ```
 
 After that, their keys are free again: a `send()` with an old key sends a new email.
+
+**Upgrading.** `migrate()` also upgrades the tables of an older version and keeps your emails. A worker does nothing until that has happened. Workers of 0.1.0 can keep running meanwhile, but they don't save `sent` events.
 
 ## Test results
 
@@ -221,14 +280,14 @@ The two rows with "not sent, owner told" are the price. A simple retry would hav
 
 ### Killed at every step
 
-- **One worker, killed at 101 different steps** (database, SMTP and IMAP) while sending, checking Sent, alerting and resending. No email was accepted twice, and the database always ended up agreeing with the server.
-- **Four workers, 150 emails, 12 random kills, 27 dropped connections.** The server accepted 143 emails, each exactly once, and all 143 were marked `sent`. The other 7 were never accepted, and all 7 were marked `unknown`.
+- **One worker, killed at 139 different steps** (database, SMTP, IMAP and your own functions) while sending, checking Sent, alerting, resending, cancelling and saving the owner's answer. No email was accepted twice, and the database always ended up agreeing with the server.
+- **Four workers, 150 emails, 12 random kills, 23 dropped connections.** The server accepted 139 emails, each exactly once, and all 139 were marked `sent`. The other 11 were never accepted, and all 11 were marked `unknown`.
 
 The exact numbers change a little between runs, because the timing does. The tests fail if any email is accepted twice without the owner asking for a resend.
 
 ### Tested with real Gmail
 
-On 23 December 2026, [scripts/gmail-crash-test.ts](scripts/gmail-crash-test.ts) sent real emails through Gmail and killed the process at the two worst moments. All three cases passed. Each time, exactly one copy was in Sent and exactly one copy reached the inbox.
+On 23 December 2026, with version 0.1.0, [scripts/gmail-crash-test.ts](scripts/gmail-crash-test.ts) sent real emails through Gmail and killed the process at the two worst moments. All three cases passed. Each time, exactly one copy was in Sent and exactly one copy reached the inbox.
 
 | Case | Result |
 | --- | --- |
