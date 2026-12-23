@@ -41,7 +41,8 @@ it.concurrent('is repeated until the handler succeeds, also after a restart', as
   await first.stop();
   worker();
   for (const call of [2, 3]) {
-    await waitFor(async () => (await skipWaits(t), calls === call));
+    // Not ===, because on a slow machine the next call can come before this one is noticed.
+    await waitFor(async () => (await skipWaits(t), calls >= call));
   }
   await waitFor(async () => (await savedEvents(t))[0].handled_at);
   await pause(200);
