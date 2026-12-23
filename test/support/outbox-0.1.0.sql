@@ -1,11 +1,12 @@
 -- A database made by the published nodemailer-outbox 0.1.0, one email for every situation (see their keys).
 -- Real workers of that version filled it, against the fake mail server. Then: pg_dump --column-inserts.
--- For test/migrate.test.ts. Only the path of the attachment was changed. Don't edit it: it stands for databases that exist.
+-- For test/migrate.test.ts. Only two things were changed: the path of the attachment, and
+-- "SET transaction_timeout" was removed, because Postgres 16 and older don't know it.
+-- Don't edit it: it stands for databases that exist.
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
