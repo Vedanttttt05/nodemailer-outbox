@@ -1,9 +1,10 @@
 # Postgres for the tests: docker compose up -d --wait
 # Data lives in memory and is gone when the container stops.
+# Another Postgres version: set POSTGRES_VERSION, for example to 15.
 name: nodemailer-outbox
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:${POSTGRES_VERSION:-17}-alpine
     environment:
       POSTGRES_PASSWORD: postgres
     command: postgres -c max_connections=300

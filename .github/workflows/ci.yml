@@ -28,6 +28,23 @@ jobs:
       - run: npm test
       - run: npm run check-package
 
+  # The oldest version we support. The other jobs use the one in compose.yaml. The README names both.
+  oldest-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      POSTGRES_VERSION: '15'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: docker compose up -d --wait
+      - run: docker compose exec -T postgres postgres --version
+      - run: npm test
+
   prisma:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -33,7 +33,7 @@ Not affiliated with the Nodemailer project.
 npm install nodemailer-outbox pg
 ```
 
-Needs Node.js 22.12 or newer and PostgreSQL. Works with `import` and `require` (on Node 22.12, `require` prints a warning).
+Needs Node.js 22.12 or newer and PostgreSQL 15 or newer (tested on 15 and 17). Works with `import` and `require` (on Node 22.12, `require` prints a warning).
 
 ## Use
 
@@ -259,7 +259,9 @@ After that, their keys are free again: a `send()` with an old key sends a new em
 
 ## Test results
 
-The automated tests use a real PostgreSQL, a fake SMTP and IMAP server, and real worker processes that get killed. They count the emails **the server accepted**, not what the database says.
+The automated tests run on PostgreSQL 15, the oldest supported version, and on 17. The Prisma tests run on 17 only.
+
+They use a real database, a fake SMTP and IMAP server, and real worker processes that get killed. They count the emails **the server accepted**, not what the database says.
 
 ### Compared with plain Nodemailer
 
