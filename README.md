@@ -185,7 +185,7 @@ After that, their keys are free again: a `send()` with an old key sends a new em
 
 ## Test results
 
-The tests use a real PostgreSQL, a fake SMTP and IMAP server, and real worker processes that get killed. They count the emails **the server accepted**, not what the database says.
+The automated tests use a real PostgreSQL, a fake SMTP and IMAP server, and real worker processes that get killed. They count the emails **the server accepted**, not what the database says.
 
 ### Compared with plain Nodemailer
 
@@ -211,9 +211,21 @@ The two rows with "not sent, owner told" are the price. A simple retry would hav
 
 The exact numbers change a little between runs, because the timing does. The tests fail if any email is accepted twice without the owner asking for a resend.
 
+### Tested with real Gmail
+
+On 23 December 2026, [scripts/gmail-crash-test.ts](scripts/gmail-crash-test.ts) sent real emails through Gmail and killed the process at the two worst moments. All three cases passed. Each time, exactly one copy was in Sent and exactly one copy reached the inbox.
+
+| Case | Result |
+| --- | --- |
+| Normal send | Sent on attempt 1, confirmed by SMTP |
+| Killed after Gmail accepted the email, before that was saved | The database still said `sending`. After the restart, the email became `unknown` when its lease ended, was found in Sent about 12 seconds later, and was marked `sent`. No resend |
+| Killed before connecting to Gmail | After the restart, the email became `unknown`. Three Sent checks found nothing, and the `unknown` event fired. The worker ran for 60 more seconds and did not resend. After the owner chose `resend`, the email was sent on attempt 2 |
+
+**Limits:** this was one Gmail account and one email per case. The lease and the Sent checks were much shorter than the defaults, so that a case takes minutes and not hours.
+
 ### Not tested
 
-The failure tests use a fake mail server, so they can't show how a real provider behaves when connections drop. Outlook, Yahoo and other providers have not been tried.
+Dropped connections have only been tested with the fake mail server, so it isn't known how a real provider behaves then. Outlook, Yahoo and other providers have not been tried.
 
 ### Does Gmail keep what we search for?
 
