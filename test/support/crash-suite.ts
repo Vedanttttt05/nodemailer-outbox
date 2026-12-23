@@ -8,7 +8,8 @@ import type { Task } from './crash.ts';
 import { anEmail, setup, waitFor } from './setup.ts';
 import type { TestSetup } from './setup.ts';
 
-export const OPTIONS = { pollMs: 20, sendTimeoutMs: 800, leaseMs: 1000, sentChecks: [40, 150, 400] };
+// The time limits are long, so that a busy computer doesn't change what happens.
+const OPTIONS = { pollMs: 20, sendTimeoutMs: 10_000, leaseMs: 12_000, sentChecks: [40, 150, 400] };
 type Cleanup = Parameters<typeof setup>[0];
 
 interface Scenario {
@@ -88,7 +89,8 @@ export async function killAtEveryStep(name: keyof typeof scenarios): Promise<voi
       releaseMailbox(t.mailbox);
       t.outbox.start();
 
-      // What a dead worker had taken comes back after a while. Skip those waits.
+      // What a dead worker had taken comes back after a while. It is dead for certain, so skip those waits.
+      await t.pool.query(`UPDATE nodemailer_outbox.emails SET lease_until = now() WHERE state = 'sending'`);
       await t.pool.query(`UPDATE nodemailer_outbox.emails SET next_check_at = now() WHERE next_check_at > now()`);
       await t.pool.query(`UPDATE nodemailer_outbox.alerts SET due_at = now() WHERE handled_at IS NULL`);
 

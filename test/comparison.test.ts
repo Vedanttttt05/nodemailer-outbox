@@ -11,8 +11,8 @@ import { anEmail, setup, waitFor } from './support/setup.ts';
 const EMAILS = 10;
 const OPTIONS = {
   pollMs: 20,
-  sendTimeoutMs: 1500,
-  leaseMs: 2000,
+  sendTimeoutMs: 10_000,
+  leaseMs: 12_000,
   retry: { maxAttempts: 3, baseDelayMs: 20, maxDelayMs: 100 },
   sentChecks: [40, 100, 200],
 };

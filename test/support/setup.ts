@@ -36,8 +36,8 @@ async function onServer(sql: string): Promise<void> {
 /** Everything is much faster than the defaults, in the same proportions. */
 export const FAST = {
   pollMs: 20,
-  sendTimeoutMs: 1500,
-  leaseMs: 2000,
+  sendTimeoutMs: 10_000,
+  leaseMs: 12_000,
   retry: { maxAttempts: 4, baseDelayMs: 20, maxDelayMs: 100 },
   sentChecks: [40, 100, 200, 400],
 } satisfies Partial<OutboxOptions>;

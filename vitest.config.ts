@@ -8,5 +8,6 @@ export default defineConfig({
     testTimeout: 20_000,
     // Many tests start real processes. More at once would make their timing unreliable.
     maxConcurrency: 5,
+    maxWorkers: '50%',
   },
 });

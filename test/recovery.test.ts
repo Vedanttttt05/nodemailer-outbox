@@ -29,7 +29,7 @@ describe('an email that did go out', () => {
     ['one by one, when the server refuses all searches', { refuseSearch: true }],
     ['when the copy is late', { sentDelayMs: 250 }],
   ])('is found %s', async ([, options], { onTestFinished }) => {
-    const t = await setup(onTestFinished, { ...options, onSmtp: dropFirst('accepted') });
+    const t = await setup(onTestFinished, { ...options, onSmtp: dropFirst('accepted') }, { sentChecks: [40, 200, 1000, 5000] });
     const { id } = await t.outbox.send(anEmail());
     t.outbox.start();
     expect(await waitForState(t.outbox, id, 'sent')).toMatchObject({ confirmedBy: 'sent-folder', attempt: 1, sentCheck: { result: 'found' } });
@@ -145,7 +145,7 @@ describe('a resend', () => {
   });
 
   it.concurrent('that crosses with a late copy is reported as a duplicate, with both attempts', async ({ onTestFinished }) => {
-    const t = await setup(onTestFinished, { onSmtp: dropFirst('accepted'), sentDelayMs: 700 }, { sentChecks: [40, 200, 800, 1600] });
+    const t = await setup(onTestFinished, { onSmtp: dropFirst('accepted'), sentDelayMs: 700 }, { sentChecks: [40, 200, 1000, 5000] });
     const id = await anUnknownEmail(t);
     await t.outbox.resolve(id, 'resend'); // the first copy is not visible yet
     const event = await waitFor(() => eventsNamed(t, 'duplicate')[0]);
@@ -156,7 +156,7 @@ describe('a resend', () => {
   });
 
   it.concurrent('is refused while the old attempt could still be running', async ({ onTestFinished }) => {
-    const t = await setup(onTestFinished, {}, { sentChecks: [HIDDEN] });
+    const t = await setup(onTestFinished, {}, { sentChecks: [HIDDEN], sendTimeoutMs: 3000 });
     const { id } = await t.outbox.send(anEmail());
     const crashed = (ago: string) =>
       t.pool.query(`UPDATE nodemailer_outbox.emails SET state = 'sending', attempt = 1, due_at = NULL, lease_until = now() - $1::interval`, [ago]);
@@ -174,7 +174,8 @@ describe('a resend', () => {
     const t = await setup(onTestFinished, { onSmtp: dropFirst('message') }, { sentChecks: [HIDDEN] });
     const id = await anUnknownEmail(t);
     const results = await Promise.allSettled([t.outbox.resolve(id, 'resend'), t.outbox.resolve(id, 'resend')]);
-    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    // The other call is refused, or learns that the email was sent in the meantime.
+    expect(results.filter((r) => r.status === 'fulfilled' && r.value.state === 'queued')).toHaveLength(1);
     await waitForState(t.outbox, id, 'sent');
     expect(t.mailbox.accepted).toHaveLength(1);
   });

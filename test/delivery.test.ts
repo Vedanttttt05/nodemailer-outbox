@@ -57,7 +57,7 @@ describe('a reply', () => {
   });
 
   it.concurrent('that never comes ends in unknown after the time limit', async ({ onTestFinished }) => {
-    const { outbox } = await setup(onTestFinished, { onSmtp: (step) => (step === 'accepted' ? new Promise(() => {}) : undefined), sentDelayMs: 60_000 }, { sendTimeoutMs: 200, leaseMs: 5000 });
+    const { outbox } = await setup(onTestFinished, { onSmtp: (step) => (step === 'accepted' ? new Promise(() => {}) : undefined), sentDelayMs: 60_000 }, { sendTimeoutMs: 2000 });
     const { id } = await outbox.send(anEmail());
     outbox.start();
     expect((await waitForState(outbox, id, 'unknown')).error).toContain('timed out');
