@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
 import type { SendMailOptions } from 'nodemailer';
+import { parseHeaders } from '../../src/sent-folder.ts';
 
 export interface ServerOptions {
   host: string;
@@ -349,16 +350,6 @@ function judgeSearch(uids: number[] | false | undefined, expected: number[]): Se
   if (uids.length === 0) return 'nothing';
   const same = uids.length === expected.length && uids.every((uid) => expected.includes(uid));
   return same ? 'exact' : 'wrong-messages';
-}
-
-export function parseHeaders(raw: Buffer | undefined): Map<string, string> {
-  const headers = new Map<string, string>();
-  const unfolded = (raw?.toString('utf8') ?? '').replace(/\r?\n[ \t]+/g, ' ');
-  for (const line of unfolded.split(/\r?\n/)) {
-    const colon = line.indexOf(':');
-    if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
-  }
-  return headers;
 }
 
 function describeError(error: unknown): string {

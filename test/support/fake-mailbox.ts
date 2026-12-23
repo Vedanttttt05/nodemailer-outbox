@@ -182,11 +182,12 @@ function serveImap(socket: net.Socket, sent: StoredMessage[], uidNext: () => num
           send(`* ${announced} EXISTS`);
         }
         return ok();
+      case 'FETCH':
       case 'UID FETCH': {
         const [range = '', ...what] = args.split(' ');
         const fields = /HEADER\.FIELDS \(([^)]*)\)/i.exec(what.join(' '))?.[1]?.split(' ') ?? [];
         for (const [index, message] of visible().entries()) {
-          if (!inRange(message.uid, range)) continue;
+          if (!inRange(name === 'FETCH' ? index + 1 : message.uid, range, name === 'FETCH' ? visible().length : (visible().at(-1)?.uid ?? 0))) continue;
           const block = pickHeaders(message.source, fields.map((f) => f.replaceAll('"', '')));
           send(`* ${index + 1} FETCH (UID ${message.uid} BODY[HEADER.FIELDS (${fields.join(' ')})] {${Buffer.byteLength(block)}}\r\n${block})`);
         }
@@ -212,12 +213,11 @@ function serveImap(socket: net.Socket, sent: StoredMessage[], uidNext: () => num
     return sent.slice(0, announced);
   }
 
-  /** "42:*" includes the newest message even when its UID is below 42 (RFC 3501). */
-  function inRange(uid: number, range: string): boolean {
-    const highest = visible().at(-1)?.uid ?? 0;
+  /** "42:*" includes the newest message even when its number is below 42 (RFC 3501). */
+  function inRange(number: number, range: string, highest: number): boolean {
     return range.split(',').some((part) => {
       const [a = 0, b = a] = part.split(':').map((v) => (v === '*' ? highest : Number(v)));
-      return uid >= Math.min(a, b) && uid <= Math.max(a, b);
+      return number >= Math.min(a, b) && number <= Math.max(a, b);
     });
   }
 }

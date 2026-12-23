@@ -9,6 +9,7 @@ import { OutboxError, toError } from './errors.ts';
 import { buildMessage, createMessageId, validate } from './message.ts';
 import type { BuiltMessage } from './message.ts';
 import { migrate } from './schema.ts';
+import { checkSentFolder } from './sent-folder.ts';
 import { deliver } from './smtp.ts';
 import { Store, toEmail } from './store.ts';
 import type { Alert, AlertKind, EmailRow, NewEmail } from './store.ts';
@@ -25,6 +26,7 @@ export class Outbox {
   readonly #options: OutboxOptions;
   readonly #store: Store;
   readonly #smtpCredentials: Credentials | null;
+  readonly #imapCredentials: Credentials;
   readonly #sendTimeoutMs: number;
   readonly #leaseMs: number;
   readonly #pollMs: number;
@@ -48,6 +50,7 @@ export class Outbox {
       throw new OutboxError('INVALID_INPUT', 'sentChecks must be a list of growing times in milliseconds');
     }
     this.#smtpCredentials = options.transport.auth ? new Credentials(options.transport.auth) : null;
+    this.#imapCredentials = new Credentials(options.imap.auth);
     this.#store = new Store(options.db, {
       leaseMs: this.#leaseMs,
       sendTimeoutMs: this.#sendTimeoutMs,
@@ -104,6 +107,31 @@ export class Outbox {
     return toEmail(email);
   }
 
+  /**
+   * The owner's answer for an `unknown` email.
+   *
+   * "sent" closes it. "resend" looks in the Sent folder one last time: if the email is there it
+   * becomes `sent` and is not sent again, so check the returned state. If the folder can't be read,
+   * it throws `SENT_CHECK_FAILED`, and `skipSentCheck` resends anyway, at the risk of a duplicate.
+   */
+  async resolve(id: string, answer: 'sent' | 'resend', options: { skipSentCheck?: boolean } = {}): Promise<OutboxEmail> {
+    if (answer === 'sent') return toEmail(await this.#store.resolveSent(id));
+    if (answer !== 'resend') throw new OutboxError('INVALID_INPUT', 'The answer must be "sent" or "resend"');
+
+    const email = await this.#store.requireResendable(id);
+    if (!options.skipSentCheck) {
+      const result = (await this.#checkSent([email])).get(id)!;
+      const checked = await this.#store.recordSentCheck(email, result);
+      if (checked?.state === 'sent') return toEmail(checked);
+      if ('error' in result) {
+        throw new OutboxError('SENT_CHECK_FAILED', `Not resent, because the Sent folder could not be checked: ${result.error}`);
+      }
+    }
+    const queued = await this.#store.resend(id, email.attempt);
+    this.#wake();
+    return toEmail(queued);
+  }
+
   /** Why sending is paused, or null if it isn't. */
   async paused(): Promise<PauseInfo | null> {
     return this.#store.pauseInfo();
@@ -134,6 +162,7 @@ export class Outbox {
     this.#loops = [
       ...Array.from({ length: this.#options.concurrency ?? 1 }, () => this.#loop(() => this.#sendNext())),
       this.#loop(() => this.#tidyUp()),
+      this.#loop(() => this.#checkUnknown()),
       this.#loop(() => this.#deliverAlert()),
     ];
   }
@@ -217,6 +246,21 @@ export class Outbox {
     const requeued = await this.#store.requeueFailed();
     if (requeued > 0) this.#wake();
     return expired + requeued > 0;
+  }
+
+  /** Looks for emails with an unclear result, and for second copies after a resend. */
+  async #checkUnknown(): Promise<boolean> {
+    const emails = await this.#store.claimSentChecks();
+    if (emails.length === 0) return false;
+    const results = await this.#checkSent(emails);
+    for (const email of emails) await this.#store.recordSentCheck(email, results.get(email.id)!);
+    const failed = [...results.values()].find((result) => 'error' in result);
+    if (failed) this.#reportError(new Error(`Could not check the Sent folder: ${failed.error}`));
+    return true;
+  }
+
+  #checkSent(emails: EmailRow[]) {
+    return checkSentFolder(this.#options.imap, this.#imapCredentials, emails);
   }
 
   // ---- Events --------------------------------------------------------------------------------
