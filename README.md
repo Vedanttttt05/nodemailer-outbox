@@ -297,6 +297,8 @@ On 23 December 2026, with version 0.1.0, [scripts/gmail-crash-test.ts](scripts/g
 | Killed after Gmail accepted the email, before that was saved | The database still said `sending`. After the restart, the email became `unknown` when its lease ended, was found in Sent about 12 seconds later, and was marked `sent`. No resend |
 | Killed before connecting to Gmail | After the restart, the email became `unknown`. Three Sent checks found nothing, and the `unknown` event fired. The worker ran for 60 more seconds and did not resend. After the owner chose `resend`, the email was sent on attempt 2 |
 
+The second case was repeated the same day with version 0.2.0 and passed again: the email was found in Sent about 10 seconds after it became `unknown`, there was one copy in Sent, and there was no resend. The other two cases were only run with 0.1.0.
+
 **Limits:** this was one Gmail account and one email per case. The lease and the Sent checks were much shorter than the defaults, so that a case takes minutes and not hours.
 
 ### Not tested
