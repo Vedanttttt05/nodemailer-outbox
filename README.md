@@ -242,3 +242,7 @@ npm ci
 npm test                      # 1 to 2 minutes, sends no real email
 npm run check-package         # packs the library and uses it in an empty project
 ```
+
+## Licence
+
+[MIT](LICENSE)

@@ -13,6 +13,14 @@
     "imap",
     "prisma"
   ],
+  "homepage": "https://github.com/Vedanttttt05/nodemailer-outbox#readme",
+  "bugs": "https://github.com/Vedanttttt05/nodemailer-outbox/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Vedanttttt05/nodemailer-outbox.git"
+  },
+  "license": "MIT",
+  "author": "Vedant Patil",
   "type": "module",
   "exports": {
     ".": {

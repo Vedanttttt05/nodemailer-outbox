@@ -13,7 +13,7 @@ try {
   const { filename, files, size } = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
   const unexpected = files.map((f) => f.path).filter((path) => !/^(package\.json|README\.md|LICENSE|dist\/[\w-]+\.(js|d\.ts))$/.test(path));
   if (unexpected.length > 0) throw new Error(`These files must not be in the package: ${unexpected.join(', ')}`);
-  for (const needed of ['README.md', 'dist/index.js', 'dist/index.d.ts']) {
+  for (const needed of ['README.md', 'LICENSE', 'dist/index.js', 'dist/index.d.ts']) {
     if (!files.some((f) => f.path === needed)) throw new Error(`${needed} is missing from the package`);
   }
 
