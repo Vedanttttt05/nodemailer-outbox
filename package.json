@@ -9,7 +9,9 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
+    "compare": "vitest run test/comparison.test.ts --reporter=default",
     "experiment:gmail": "node --env-file=.env scripts/gmail-experiment.ts"
   },
   "dependencies": {
