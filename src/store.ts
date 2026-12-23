@@ -6,7 +6,17 @@ import type { SavedAttachment } from './attachments.ts';
 import type { DeliveryResult } from './classify.ts';
 import { OutboxError } from './errors.ts';
 import { SCHEMA_VERSION } from './schema.ts';
-import type { Database, DatabaseClient, DuplicateInfo, EmailState, OutboxEmail, PauseInfo, Queryable } from './types.ts';
+import type {
+  Database,
+  DatabaseClient,
+  DuplicateInfo,
+  EmailFailure,
+  EmailState,
+  FailureReason,
+  OutboxEmail,
+  PauseInfo,
+  Queryable,
+} from './types.ts';
 
 /** A row of the emails table as JSON, which looks the same through pg and through Prisma. */
 export interface EmailRow {
@@ -27,6 +37,8 @@ export interface EmailRow {
   due_at: string | null;
   lease_until: string | null;
   last_error: string | null;
+  failure_reason: FailureReason | null;
+  reply_code: number | null;
   sent_at: string | null;
   confirmed_by: OutboxEmail['confirmedBy'];
   unknown_since: string | null;
@@ -208,28 +220,32 @@ export class Store {
         return;
       }
       if (!isCurrent) return;
+      const { reason, replyCode } = result.failure;
       if (email.state !== 'sending') {
         // The lease ran out first. Only the owner may requeue an unknown email, so just leave a note.
         await client.query(
-          `UPDATE nodemailer_outbox.emails SET last_error = $2 WHERE id = $1 AND state = 'unknown'`,
-          [id, `Reported after the lease ran out (${outcome}): ${result.detail}`],
+          `UPDATE nodemailer_outbox.emails SET last_error = $2, failure_reason = $3, reply_code = $4
+           WHERE id = $1 AND state = 'unknown'`,
+          [id, `Reported after the lease ran out (${outcome}): ${result.detail}`, reason, replyCode],
         );
         return;
       }
 
       if (result.kind === 'account') await pause(client, result.reason, result.detail);
-      if (result.kind === 'unclear') return this.#markUnknown(client, id, result.detail);
+      if (result.kind === 'unclear') return this.#markUnknown(client, id, result.detail, result.failure);
       if (await mayHaveGoneOutBefore(client, id, attempt)) {
         // Refusing this attempt says nothing about an earlier one. So look in Sent again, then ask the owner.
-        return this.#markUnknown(client, id, `${result.detail} (An earlier attempt may have been accepted)`);
+        return this.#markUnknown(client, id, `${result.detail} (An earlier attempt may have been accepted)`, result.failure);
       }
 
       switch (result.kind) {
         case 'account':
           await client.query(
             `UPDATE nodemailer_outbox.emails
-             SET state = 'queued', due_at = now(), lease_until = NULL, last_error = $2 WHERE id = $1`,
-            [id, result.detail],
+             SET state = 'queued', due_at = now(), lease_until = NULL,
+                 last_error = $2, failure_reason = $3, reply_code = $4
+             WHERE id = $1`,
+            [id, result.detail, reason, replyCode],
           );
           return;
         case 'temporary':
@@ -238,9 +254,10 @@ export class Store {
           const retry = result.kind === 'temporary' && failures < this.#settings.maxAttempts;
           await client.query(
             `UPDATE nodemailer_outbox.emails
-             SET state = 'failed', failures = $2, last_error = $3, lease_until = NULL, due_at = ${inMs('$4')}
+             SET state = 'failed', failures = $2, lease_until = NULL, due_at = ${inMs('$3')},
+                 last_error = $4, failure_reason = $5, reply_code = $6
              WHERE id = $1`,
-            [id, failures, result.detail, retry ? this.#settings.retryDelayMs(failures) : null],
+            [id, failures, retry ? this.#settings.retryDelayMs(failures) : null, result.detail, reason, replyCode],
           );
           if (!retry) await addAlert(client, 'failed', id);
         }
@@ -262,7 +279,7 @@ export class Store {
            WHERE email_id = $1 AND attempt = $2 AND finished_at IS NULL`,
           [id, attempt],
         );
-        await this.#markUnknown(client, id, 'The worker stopped before it saved a result');
+        await this.#markUnknown(client, id, 'The worker stopped before it saved a result', { reason: 'other', replyCode: null });
       }
       return rows.length;
     });
@@ -500,14 +517,14 @@ export class Store {
 
   // ---- Shared steps ------------------------------------------------------------------------
 
-  async #markUnknown(client: Queryable, id: string, reason: string): Promise<void> {
+  async #markUnknown(client: Queryable, id: string, error: string, failure: EmailFailure): Promise<void> {
     // lease_until stays: it tells how long a worker that never reported back could still be running.
     await client.query(
       `UPDATE nodemailer_outbox.emails
-       SET state = 'unknown', unknown_since = now(), last_error = $2,
-           checks_started_at = now(), checks_done = 0, check_errors = 0, next_check_at = ${inMs('$3')}
+       SET state = 'unknown', unknown_since = now(), last_error = $2, failure_reason = $3, reply_code = $4,
+           checks_started_at = now(), checks_done = 0, check_errors = 0, next_check_at = ${inMs('$5')}
        WHERE id = $1`,
-      [id, reason, this.#settings.sentChecks[0]],
+      [id, error, failure.reason, failure.replyCode, this.#settings.sentChecks[0]],
     );
   }
 
@@ -520,7 +537,8 @@ export class Store {
     );
     await client.query(
       `UPDATE nodemailer_outbox.emails
-       SET state = 'sent', sent_at = now(), confirmed_by = $2, lease_until = NULL, due_at = NULL, last_error = NULL,
+       SET state = 'sent', sent_at = now(), confirmed_by = $2, lease_until = NULL, due_at = NULL,
+           last_error = NULL, failure_reason = NULL, reply_code = NULL,
            checks_started_at = now(), checks_done = 0, check_errors = 0, next_check_at = ${inMs('$3')}
        WHERE id = $1`,
       [id, confirmedBy, rows[0].keep_looking ? this.#settings.sentChecks[0] : null],
@@ -674,6 +692,7 @@ export function toEmail(row: EmailRow): OutboxEmail {
     messageId: row.message_id,
     attempt: row.attempt,
     error: row.last_error,
+    failure: row.failure_reason === null ? null : { reason: row.failure_reason, replyCode: row.reply_code },
     retryAt: row.state === 'failed' ? date(row.due_at) : null,
     sentAt: date(row.sent_at),
     confirmedBy: row.confirmed_by,

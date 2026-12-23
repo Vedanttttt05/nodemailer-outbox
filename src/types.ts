@@ -42,6 +42,22 @@ export interface SendInput {
   references?: string[];
 }
 
+export type FailureReason = 'recipient' | 'sender' | 'content' | 'attachment' | 'connection' | 'other';
+
+export interface EmailFailure {
+  /**
+   * recipient: the server refused RCPT TO. Its reply says why. That isn't always the address.
+   * sender: the server refused MAIL FROM.
+   * content: the server refused the email after reading it, or it is too large.
+   * attachment: a file is missing, unreadable or changed.
+   * connection: not reached, refused before the login, lost, or timed out.
+   * other: such as a refused login, a sending limit, or a worker that never reported back.
+   */
+  reason: FailureReason;
+  /** The SMTP reply code, such as 550. Null if the server did not reply. */
+  replyCode: number | null;
+}
+
 export interface OutboxEmail {
   id: string;
   key: string;
@@ -55,6 +71,8 @@ export interface OutboxEmail {
   attempt: number;
   /** Why the last attempt did not succeed. */
   error: string | null;
+  /** The same for your code. Null if there is no error, or if the attempt was made by version 0.1.0. */
+  failure: EmailFailure | null;
   /** When a `failed` email is retried by itself. Null means it waits for `retry(id)`. */
   retryAt: Date | null;
   sentAt: Date | null;

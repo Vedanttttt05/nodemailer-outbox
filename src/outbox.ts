@@ -13,7 +13,7 @@ import { checkSentFolder } from './sent-folder.ts';
 import { deliver } from './smtp.ts';
 import { Store, toEmail } from './store.ts';
 import type { Alert, AlertKind, EmailRow, NewEmail } from './store.ts';
-import type { OutboxEmail, OutboxEvents, OutboxOptions, PauseInfo, Queryable, SendInput } from './types.ts';
+import type { FailureReason, OutboxEmail, OutboxEvents, OutboxOptions, PauseInfo, Queryable, SendInput } from './types.ts';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -252,10 +252,13 @@ export class Outbox {
 
   async #attempt(email: EmailRow, deadline: Deadline): Promise<DeliveryResult> {
     let message: BuiltMessage;
+    let reason: FailureReason = 'attachment';
     try {
-      message = await buildMessage(email, await loadAttachments(email.attachments));
+      const attachments = await loadAttachments(email.attachments);
+      reason = 'other';
+      message = await buildMessage(email, attachments);
     } catch (error) {
-      return { kind: 'permanent', detail: toError(error).message };
+      return { kind: 'permanent', detail: toError(error).message, failure: { reason, replyCode: null } };
     }
     return deliver(this.#options.transport, this.#smtpCredentials, message, deadline);
   }

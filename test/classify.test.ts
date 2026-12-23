@@ -72,3 +72,52 @@ describe('account problems pause', () => {
     expect(classify(down, 'connected').kind).toBe('temporary');
   });
 });
+
+describe('the reason of a failure', () => {
+  const refused = (command: string, response: string, code = 'EENVELOPE') => smtpError(code, response, { command });
+
+  it.each([
+    ['recipient', refused('RCPT TO', '550 5.1.1 No such user'), 550],
+    ['recipient', refused('RCPT TO', '450 4.2.1 Try later'), 450],
+    ['recipient', refused('RCPT TO', "552 5.2.2 The recipient's inbox is out of storage space"), 552],
+    ['sender', refused('MAIL FROM', '553 5.7.1 Sender address rejected: not owned by user'), 553],
+    ['content', refused('MAIL FROM', '552 5.3.4 Message size exceeds fixed limit'), 552],
+    ['content', refused('MAIL FROM', '554 5.3.4 Message too big'), 554],
+    // The server is about to hang up. That says nothing about the address it was asked for.
+    ['connection', refused('RCPT TO', '421 4.7.0 Closing connection'), 421],
+    ['other', refused('DATA', '554 5.5.1 No valid recipients'), 554],
+    ['connection', smtpError('ECONNECTION'), null],
+    ['connection', smtpError('ETIMEDOUT'), null],
+    ['connection', smtpError('EDNS'), null],
+    ['content', smtpError('EMESSAGE', undefined, { command: 'MAIL FROM', message: 'Message size larger than allowed 10' }), null],
+    // Refused by Nodemailer, not by the server.
+    ['other', smtpError('EENVELOPE', undefined, { command: 'API', message: 'Invalid recipient "x"' }), null],
+    ['other', smtpError('ESTREAM', undefined, { command: 'API' }), null],
+    ['other', smtpError('EAUTH', undefined, { originalCode: 'ECONNREFUSED', command: 'AUTH XOAUTH2' }), null],
+    ['other', smtpError('EAUTH', '454 4.7.0 Too many sign-in attempts', { command: 'AUTH PLAIN' }), 454],
+  ] as const)('before the body is "%s": %s', (reason, error, replyCode) => {
+    expect(classify(error, 'connected')).toMatchObject({ failure: { reason, replyCode } });
+  });
+
+  it.each([
+    ['content', smtpError('EMESSAGE', '554 5.7.1 Looks like spam', { command: 'DATA' }), 554],
+    ['content', smtpError('EMESSAGE', '451 4.3.0 Try later', { command: 'DATA' }), 451],
+    ['connection', smtpError('EMESSAGE', '421 4.3.0 Closing', { command: 'DATA' }), 421],
+    ['connection', smtpError('ECONNECTION'), null],
+    ['other', smtpError('EPROTOCOL', '299 what?'), 299],
+  ] as const)('after the body is "%s": %s', (reason, error, replyCode) => {
+    expect(classify(error, 'body')).toMatchObject({ failure: { reason, replyCode } });
+  });
+
+  it('is "connection" for everything before the login', () => {
+    expect(classify(smtpError('EPROTOCOL', '554 5.7.1 Client host blocked'), 'connecting')).toMatchObject({ failure: { reason: 'connection', replyCode: 554 } });
+    expect(classify(smtpError('ESOCKET'), 'connecting')).toMatchObject({ failure: { reason: 'connection', replyCode: null } });
+  });
+
+  it('never blames the address for an account problem', () => {
+    for (const command of ['MAIL FROM', 'RCPT TO', 'DATA']) {
+      expect(classify(refused(command, '550 5.4.5 Daily user sending limit exceeded'), 'connected')).toMatchObject({ kind: 'account', failure: { reason: 'other', replyCode: 550 } });
+    }
+    expect(classify(smtpError('EMESSAGE', '550 5.4.5 Daily user sending limit exceeded', { command: 'DATA' }), 'body')).toMatchObject({ failure: { reason: 'other' } });
+  });
+});
