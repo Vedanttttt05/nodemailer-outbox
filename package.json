@@ -1,6 +1,6 @@
 {
   "name": "nodemailer-outbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "If your app crashes mid-send, this checks whether the email went out, and never blindly resends.",
   "keywords": [
     "email",
@@ -10,7 +10,12 @@
     "postgres",
     "smtp",
     "imap",
-    "prisma"
+    "prisma",
+    "gmail",
+    "idempotency",
+    "retry",
+    "duplicate",
+    "email-queue"
   ],
   "homepage": "https://github.com/Vedanttttt05/nodemailer-outbox#readme",
   "bugs": "https://github.com/Vedanttttt05/nodemailer-outbox/issues",

@@ -23,7 +23,7 @@ try {
   const use = `
     const settings = { host: '127.0.0.1', port: 1, secure: false, auth: { user: 'u', pass: 'p' } };
     const outbox = createOutbox({ db: new pg.Pool(), transport: settings, imap: settings });
-    if (typeof outbox.send !== 'function' || typeof fromPrisma7 !== 'function') throw new Error('Broken exports');
+    if (typeof outbox.send !== 'function' || typeof outbox.cancel !== 'function' || typeof fromPrisma7 !== 'function') throw new Error('Broken exports');
     console.log('ok');`;
   writeFileSync(join(dir, 'esm.mjs'), `import pg from 'pg';\nimport { createOutbox, fromPrisma7 } from 'nodemailer-outbox';${use}`);
   writeFileSync(join(dir, 'cjs.cjs'), `const pg = require('pg');\nconst { createOutbox, fromPrisma7 } = require('nodemailer-outbox');${use}`);
@@ -35,8 +35,12 @@ try {
   const types = `
     declare const pool: pg.Pool;
     const settings = { host: 'h', port: 1, secure: true, auth: { user: 'u', pass: 'p' } };
-    const outbox = createOutbox({ db: pool, transport: settings, imap: settings });
+    const outbox = createOutbox({ db: pool, transport: settings, imap: settings, canSend: async () => true });
     outbox.on('unknown', (email) => outbox.resolve(email.id, 'sent'));
+    outbox.on('sent', (email) => outbox.getByKey(email.key));
+    outbox.on('failed', (email) => email.failure?.reason === 'recipient' && outbox.cancel(email.id));
+    // @ts-expect-error there is no such reason
+    outbox.on('failed', (email) => email.failure?.reason === 'weather');
     // @ts-expect-error there is no such answer
     outbox.resolve('id', 'maybe');`;
   writeFileSync(join(dir, 'esm.mts'), `import pg from 'pg';\nimport { createOutbox } from 'nodemailer-outbox';${types}`);
