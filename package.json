@@ -3,7 +3,26 @@
   "version": "0.0.0",
   "private": true,
   "description": "If your app crashes mid-send, this checks whether the email went out, and never blindly resends.",
+  "keywords": [
+    "email",
+    "nodemailer",
+    "outbox",
+    "transactional-outbox",
+    "postgres",
+    "smtp",
+    "imap",
+    "prisma"
+  ],
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=22.12"
   },
@@ -12,11 +31,17 @@
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "compare": "vitest run test/comparison.test.ts --reporter=default",
-    "experiment:gmail": "node --env-file=.env scripts/gmail-experiment.ts"
+    "check-package": "node scripts/check-package.mjs",
+    "example": "npm run build && node --env-file=.env examples/shop.mjs",
+    "experiment:gmail": "node --env-file=.env scripts/gmail-experiment.ts",
+    "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && npm run build"
   },
   "dependencies": {
     "imapflow": "^2.15.1",
     "nodemailer": "^11.1.0"
+  },
+  "peerDependencies": {
+    "pg": "^8.11.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
