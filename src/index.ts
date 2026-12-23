@@ -1,0 +1,29 @@
+import { Outbox } from './outbox.ts';
+import type { OutboxOptions } from './types.ts';
+
+export function createOutbox(options: OutboxOptions): Outbox {
+  return new Outbox(options);
+}
+
+export type { Outbox };
+export { OutboxError } from './errors.ts';
+export type { OutboxErrorCode } from './errors.ts';
+export { migrate, schemaSql } from './schema.ts';
+export type {
+  AttachmentInput,
+  Auth,
+  Database,
+  DuplicateInfo,
+  EmailState,
+  ImapSettings,
+  OAuth2Auth,
+  OutboxEmail,
+  OutboxEvents,
+  OutboxOptions,
+  PasswordAuth,
+  PauseInfo,
+  PauseReason,
+  Queryable,
+  SendInput,
+  SmtpSettings,
+} from './types.ts';
