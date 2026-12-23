@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.12', '24', '26']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: docker compose up -d --wait
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check-package
+
+  prisma:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['7', '8']
+    env:
+      DO_NOT_TRACK: '1'
+      CHECKPOINT_DISABLE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            test/prisma${{ matrix.version }}/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: docker compose up -d --wait
+      - run: npm --prefix test/prisma${{ matrix.version }} ci
+      - run: npm --prefix test/prisma${{ matrix.version }} test
