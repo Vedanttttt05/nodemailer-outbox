@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { createOutbox } from '../../src/index.ts';
-import type { Outbox, OutboxEmail, OutboxOptions, SendInput } from '../../src/index.ts';
+import type { Outbox, OutboxEmail, OutboxEvents, OutboxOptions, SendInput } from '../../src/index.ts';
 import { FAKE_AUTH, startFakeMailbox } from './fake-mailbox.ts';
 import type { FakeMailbox, FakeMailboxOptions } from './fake-mailbox.ts';
 
@@ -42,13 +42,16 @@ export const FAST = {
   sentChecks: [40, 100, 200, 400],
 } satisfies Partial<OutboxOptions>;
 
+type EventName = Exclude<keyof OutboxEvents, 'error'>;
+export const EVENT_NAMES = ['unknown', 'failed', 'duplicate', 'paused'] as const satisfies readonly EventName[];
+
 export interface TestSetup {
   mailbox: FakeMailbox;
   pool: pg.Pool;
   url: string;
   outbox: Outbox;
   /** Another worker on the same database and mailbox, as in a second process. */
-  createWorker(overrides?: Partial<OutboxOptions>): Outbox;
+  createWorker(overrides?: Partial<OutboxOptions>, eventNames?: readonly EventName[]): Outbox;
   events: { name: string; args: any[] }[];
   errors: Error[];
 }
@@ -63,7 +66,7 @@ export async function setup(
 
   const events: TestSetup['events'] = [];
   const errors: Error[] = [];
-  const createWorker = (more: Partial<OutboxOptions> = {}) => {
+  const createWorker = (more: Partial<OutboxOptions> = {}, eventNames: readonly EventName[] = EVENT_NAMES) => {
     const outbox = createOutbox({
       db: pool,
       transport: { host: '127.0.0.1', port: mailbox.smtpPort, secure: false, auth: FAKE_AUTH },
@@ -72,7 +75,7 @@ export async function setup(
       ...overrides,
       ...more,
     });
-    for (const name of ['unknown', 'failed', 'duplicate', 'paused'] as const) {
+    for (const name of eventNames) {
       outbox.on(name, (...args: any[]) => void events.push({ name, args }));
     }
     outbox.on('error', (error) => void errors.push(error));

@@ -61,7 +61,7 @@ export class Outbox {
     });
   }
 
-  /** Creates the tables if they don't exist. Call it once when your app starts. */
+  /** Creates the tables, or upgrades those of an older version. Call it when your app starts, before `start()`. */
   async migrate(): Promise<void> {
     await migrate(this.#options.db);
   }
@@ -180,9 +180,12 @@ export class Outbox {
   /** Repeats `work` until stop(). Pauses when there was nothing to do, and longer after errors. */
   async #loop(work: () => Promise<boolean>): Promise<void> {
     let errors = 0;
+    let checkedTables = false;
     while (this.#running) {
       let didSomething = false;
       try {
+        if (!checkedTables) await this.#store.requireCurrentTables();
+        checkedTables = true;
         didSomething = await work();
         errors = 0;
       } catch (error) {

@@ -1,13 +1,10 @@
 import type { Queryable } from './types.ts';
 
-/**
- * Creates the tables. Safe to run more than once, and from several processes at the same time.
- *
- * Sent as one query without parameters, Postgres runs all of it in a single transaction.
- */
-export const schemaSql = `
-SELECT pg_advisory_xact_lock(7263548190);
+/** The version `schemaSql` brings a database to. Workers refuse to run on an older one. */
+export const SCHEMA_VERSION = 2;
 
+/** The tables of 0.1.0. Databases with them exist, so change them only by adding a step below. */
+const version1 = `
 CREATE SCHEMA IF NOT EXISTS nodemailer_outbox;
 
 CREATE TABLE IF NOT EXISTS nodemailer_outbox.emails (
@@ -85,6 +82,55 @@ CREATE TABLE IF NOT EXISTS nodemailer_outbox.control (
   pause_detail   text
 );
 INSERT INTO nodemailer_outbox.control DEFAULT VALUES ON CONFLICT DO NOTHING;
+`;
+
+/** 0.2.0: cancelled emails, a structured failure, and the "sent" event. */
+const version2 = `
+ALTER TABLE nodemailer_outbox.emails
+  DROP CONSTRAINT emails_state_check,
+  ADD CONSTRAINT emails_state_check
+    CHECK (state IN ('queued', 'sending', 'sent', 'failed', 'unknown', 'cancelled')),
+  ADD COLUMN failure_reason text
+    CHECK (failure_reason IN ('recipient', 'sender', 'content', 'attachment', 'connection', 'other')),
+  ADD COLUMN reply_code integer;
+
+ALTER TABLE nodemailer_outbox.alerts
+  DROP CONSTRAINT alerts_kind_check,
+  ADD CONSTRAINT alerts_kind_check CHECK (kind IN ('unknown', 'failed', 'duplicate', 'paused', 'sent'));
+
+ALTER TABLE nodemailer_outbox.control ADD COLUMN sent_handler_seen_at timestamptz;
+COMMENT ON COLUMN nodemailer_outbox.control.sent_handler_seen_at IS
+  'When a worker with a "sent" handler last ran. Without a recent one, no "sent" events are saved.';
+
+UPDATE nodemailer_outbox.control SET schema_version = 2;
+`;
+
+/**
+ * Creates the tables, or upgrades those of an older version. Safe to run more than once, and from
+ * several processes at the same time.
+ *
+ * Sent as one query without parameters, Postgres runs all of it in a single transaction. So a crash
+ * in the middle changes nothing. If there is nothing to do, it locks no table, because every start
+ * of an app runs it while other processes may be sending.
+ */
+export const schemaSql = `
+SELECT pg_advisory_xact_lock(7263548190);
+
+DO $outbox$
+DECLARE
+  version integer := 0;
+BEGIN
+  IF to_regclass('nodemailer_outbox.control') IS NOT NULL THEN
+    version := (SELECT max(schema_version) FROM nodemailer_outbox.control);
+  END IF;
+IF version < 1 THEN
+${version1}
+END IF;
+IF version < 2 THEN
+${version2}
+END IF;
+END
+$outbox$;
 `;
 
 export async function migrate(db: Queryable): Promise<void> {

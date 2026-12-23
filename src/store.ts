@@ -5,6 +5,7 @@
 import type { SavedAttachment } from './attachments.ts';
 import type { DeliveryResult } from './classify.ts';
 import { OutboxError } from './errors.ts';
+import { SCHEMA_VERSION } from './schema.ts';
 import type { Database, DatabaseClient, DuplicateInfo, EmailState, OutboxEmail, PauseInfo, Queryable } from './types.ts';
 
 /** A row of the emails table as JSON, which looks the same through pg and through Prisma. */
@@ -90,6 +91,14 @@ export class Store {
   constructor(db: Database, settings: StoreSettings) {
     this.#db = db;
     this.#settings = settings;
+  }
+
+  /** On older tables a worker could send an email and then be unable to save the result. */
+  async requireCurrentTables(): Promise<void> {
+    const { rows } = await this.#db.query('SELECT schema_version FROM nodemailer_outbox.control');
+    if (!(rows[0]?.schema_version >= SCHEMA_VERSION)) {
+      throw new Error('The outbox tables are from an older version. Nothing is sent until migrate() has upgraded them');
+    }
   }
 
   // ---- Queueing ----------------------------------------------------------------------------
